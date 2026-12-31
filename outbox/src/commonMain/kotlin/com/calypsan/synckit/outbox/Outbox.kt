@@ -257,6 +257,8 @@ class Outbox(
         id: String,
     ): QueuedEdit? {
         val edit = store.find(id)?.takeIf { it.state == EditState.WAITING && owner.value == person } ?: return null
+        // An older one the person has just sent again goes first, in the next wave.
+        if (store.editsOf(person, edit.item).first { it.state == EditState.WAITING }.id != id) return null
         // Noted before it leaves, or an app closed before the answer would not know it ever went.
         if (!edit.isSafeToRepeat()) store.update(edit.copy(state = EditState.SENDING))
         return edit

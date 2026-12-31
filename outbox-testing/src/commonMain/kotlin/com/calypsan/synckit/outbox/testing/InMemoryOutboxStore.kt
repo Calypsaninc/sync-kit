@@ -47,7 +47,10 @@ class InMemoryOutboxStore : OutboxStore {
         }
     }
 
-    /** Runs [block] inside the open transaction. If it throws, only what it wrote is undone. */
+    /**
+     * Runs [block] inside the open transaction. If it throws, everything written since it began is undone,
+     * as a SQLite savepoint does: what another coroutine wrote in the same transaction meanwhile is undone too.
+     */
     private suspend fun <R> joined(block: suspend () -> R): R {
         val before = openContents.withLock { open }
         var isDone = false

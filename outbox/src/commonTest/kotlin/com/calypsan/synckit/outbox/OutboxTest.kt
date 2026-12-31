@@ -126,7 +126,7 @@ class OutboxTest :
             }
 
             test("newWork ticks only once the edit can be found") {
-                val store = InterferingStore(InMemoryOutboxStore())
+                val store = RecordingStore(InMemoryOutboxStore())
                 val device = Device(store).signIn()
                 val before = device.outbox.newWork.value
                 store.beforeCommit = { device.outbox.newWork.value shouldBe before }
@@ -237,21 +237,35 @@ class OutboxTest :
                 device.sent shouldBe ["\"a\""]
             }
 
-            test("an edit let go of just as its turn comes is not sent") {
-                val store = InterferingStore(InMemoryOutboxStore())
+            test("an edit is looked up and marked as sending in one transaction, so nothing can remove it in between") {
+                val store = RecordingStore(InMemoryOutboxStore())
                 val device = Device(store).signIn()
                 val id = device.edit("pay", kind = EditKind.CREATE, channel = payments)
-                val letGo = CompletableDeferred<Unit>()
-                store.afterFind = {
-                    device.outbox.dismiss(id)
-                    letGo.complete(Unit)
+                val _ = device.outbox.sendWave()
+                store.wereTogether("find $id", "SENDING $id") shouldBe true
+            }
+
+            test("an older edit sent again during a wave still goes before a newer one of its item") {
+                val device = device()
+                val older = device.edit("older", item = "b")
+                device.answer = { failing(FailureMeaning.REFUSED) }
+                val _ = device.outbox.sendWave()
+                device.edit("first", item = "a")
+                device.now += 1.seconds
+                device.edit("newer", item = "b")
+                device.sent.clear()
+                device.answer = { edit ->
+                    if (edit.item.id == "a") device.outbox.retry(older)
+                    accepted
                 }
                 val _ = device.outbox.sendWave()
-                device.sent.isEmpty() shouldBe letGo.isCompleted
+                val _ = device.outbox.sendWave()
+                val _ = device.outbox.sendWave()
+                device.sent shouldBe ["\"first\"", "\"older\"", "\"newer\""]
             }
 
             test("a slow sign-in doesn't remove what the next person has made since") {
-                val store = InterferingStore(InMemoryOutboxStore())
+                val store = RecordingStore(InMemoryOutboxStore())
                 val device = Device(store)
                 val cleaningUp = CompletableDeferred<Unit>()
                 val mayGoOn = CompletableDeferred<Unit>()
@@ -640,22 +654,16 @@ class OutboxTest :
                 device.outbox.newRepairs.value shouldBe before + 1
             }
 
-            test("one sent again just as it would be forgotten is kept") {
-                val store = InterferingStore(InMemoryOutboxStore())
+            test("expired edits are found and removed in one transaction, so one sent again meanwhile is kept") {
+                val store = RecordingStore(InMemoryOutboxStore())
                 val device = Device(store).signIn()
                 val id = device.edit("hello")
                 device.answer = { failing(FailureMeaning.REFUSED) }
                 val _ = device.outbox.sendWave()
                 device.now += 31.days
-                device.answer = { failing(FailureMeaning.NOT_DELIVERED) }
-                val sentAgain = CompletableDeferred<Unit>()
-                store.afterReading =
-                    EditState.GIVEN_UP to {
-                        device.outbox.retry(id)
-                        sentAgain.complete(Unit)
-                    }
                 val _ = device.outbox.sendWave()
-                (store.find(id) != null) shouldBe sentAgain.isCompleted
+                store.find(id) shouldBe null
+                store.wereTogether("read GIVEN_UP", "delete $id") shouldBe true
             }
 
             test("the server's version may replace the item once no edit of it is waiting") {
