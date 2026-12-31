@@ -3,7 +3,7 @@ package com.calypsan.synckit.architecture
 import io.kotest.core.spec.style.FunSpec
 import io.kotest.matchers.shouldBe
 
-private val OUTSIDE_THE_CONTRACT =
+private val NOT_FOR_SHARED_CODE =
     [
         "android.",
         "androidx.",
@@ -27,10 +27,10 @@ private fun List<String>.startingWithAny(prefixes: List<String>): List<String> =
 /** What may depend on what. */
 class LayeringSpec :
     FunSpec({
-        test("the contract imports no platform, database, network or UI package") {
-            scope("the contract's shared code", atLeast = 1) { it.path.startsWith("contract/src/commonMain/") }
+        test("only a storage module imports a platform, database, network or UI package") {
+            scope("shared production code", atLeast = 10) { it.sourceSet == "commonMain" }
                 .flatMap { file ->
-                    file.imports.startingWithAny(OUTSIDE_THE_CONTRACT + JVM_ONLY).map { "${file.path}: $it" }
+                    file.imports.startingWithAny(NOT_FOR_SHARED_CODE + JVM_ONLY).map { "${file.path}: $it" }
                 }.shouldBe([])
         }
 
@@ -47,15 +47,15 @@ class LayeringSpec :
                 .shouldBe([])
         }
 
-        test("the contract takes time, ids and randomness as arguments, never from the surroundings") {
-            scope("the contract's production code", atLeast = 1) { it.path.startsWith("contract/") && it.isProduction }
+        test("time, ids and randomness are taken as arguments, never from the surroundings") {
+            scope("production code", atLeast = 10) { it.isProduction }
                 .flatMap { it.codeLinesMatching(AMBIENT_INPUT) }
                 .shouldBe([])
         }
 
         test("the patterns catch planted violations and leave ordinary code alone") {
             ["java.util.UUID", "kotlin.uuid.Uuid", "io.ktor.http.Url"]
-                .startingWithAny(OUTSIDE_THE_CONTRACT + JVM_ONLY)
+                .startingWithAny(NOT_FOR_SHARED_CODE + JVM_ONLY)
                 .shouldBe(["java.util.UUID", "io.ktor.http.Url"])
             "withContext(Dispatchers.IO) { }".linesMatching(RAW_IO_DISPATCHER).size shouldBe 1
             "withContext(ioDispatcher) { }".linesMatching(RAW_IO_DISPATCHER).size shouldBe 0

@@ -106,11 +106,15 @@ val everyHostChecks =
         "ktlintCheck",
         "detekt",
         ":contract:jvmTest",
-        // The JVM lane can pass on code that is not common. These targets compile on every host.
-        ":contract:compileKotlinIosArm64",
-        ":contract:compileKotlinLinuxArm64",
-        ":contract:compileKotlinJs",
+        ":outbox:jvmTest",
+        ":outbox-testing:jvmTest",
     )
+
+val modules = listOf(":contract", ":outbox", ":outbox-testing")
+
+// The JVM lane can pass on code that is not common. These targets compile on every host.
+val everyHostCompiles =
+    modules.flatMap { listOf("$it:compileKotlinIosArm64", "$it:compileKotlinLinuxArm64", "$it:compileKotlinJs") }
 
 // tools/build-logic is an included build, so its suite is addressed through the composite-build API.
 val buildLogicTests = listOf(gradle.includedBuild("build-logic").task(":convention:test"))
@@ -118,19 +122,19 @@ val buildLogicTests = listOf(gradle.includedBuild("build-logic").task(":conventi
 tasks.register("verifyLinux") {
     group = "verification"
     description = "Lint plus every test lane and build a Linux host can run, the Linux native lane included."
-    dependsOn(everyHostChecks, buildLogicTests)
-    dependsOn(":contract:linuxX64Test")
+    dependsOn(everyHostChecks, everyHostCompiles, buildLogicTests)
+    dependsOn(modules.map { "$it:linuxX64Test" })
 }
 
 tasks.register("verifyIos") {
     group = "verification"
     description = "Only what needs a Mac: the iOS test lane. CI runs this beside verifyLinux, which covers the rest."
-    dependsOn(":contract:iosSimulatorArm64Test")
+    dependsOn(modules.map { "$it:iosSimulatorArm64Test" })
 }
 
 tasks.register("verifyMac") {
     group = "verification"
     description = "Lint plus every test lane and build a macOS host can run, the iOS lane included."
-    dependsOn(everyHostChecks, buildLogicTests)
+    dependsOn(everyHostChecks, everyHostCompiles, buildLogicTests)
     dependsOn("verifyIos")
 }

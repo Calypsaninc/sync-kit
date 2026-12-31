@@ -9,6 +9,8 @@ This is the one instruction file for every coding agent; `CLAUDE.md` is a link t
 | Module | Role |
 |---|---|
 | `contract` | The wire format both sides share. No platform, database, network or UI imports. |
+| `outbox` | The edits a device has made and not yet sent, and every rule about sending them. No database: storage comes through `OutboxStore`. |
+| `outbox-testing` | The tests every `OutboxStore` must pass, and an in-memory one. |
 | `tools/build-logic` | Convention plugins, compiler settings, test-count floors. |
 
 ## Commands
