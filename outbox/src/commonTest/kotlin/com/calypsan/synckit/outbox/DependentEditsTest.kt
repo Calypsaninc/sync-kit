@@ -192,6 +192,19 @@ class DependentEditsTest :
                 device.idsIn(EditState.WAITING) shouldBe [listId]
             }
 
+            test("a replacing update is set aside with a refused creation, and goes once, after it") {
+                val device = device()
+                val listId = device.createList()
+                device.edit("older", item = "list", replacesQueued = true)
+                val latest = device.edit("latest", item = "list", replacesQueued = true)
+                device.refuse("list")
+                device.idsIn(EditState.SET_ASIDE) shouldBe [latest]
+                device.sent.clear()
+                device.outbox.retry(listId)
+                while (device.outbox.sendWave().stillWaiting > 0) Unit
+                device.sent shouldBe ["\"list\"", "\"latest\""]
+            }
+
             test("the last of the updates that replace each other is what the server ends up with") {
                 val device = device()
                 device.createList()

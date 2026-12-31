@@ -26,8 +26,8 @@ enum class EditState(
     WAITING("waiting"),
 
     /**
-     * It is on its way. Only edits that must not be sent twice are marked so: one still marked when the next wave starts
-     * was interrupted, by the app being closed for instance, and may have reached the server.
+     * It is on its way. One still marked so when the next wave starts was interrupted, by the app being closed for
+     * instance, and may have reached the server.
      */
     SENDING("sending"),
 

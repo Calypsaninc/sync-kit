@@ -39,10 +39,10 @@ interface OutboxStore {
         item: ItemRef,
     ): List<QueuedEdit>
 
-    /** What [edits] would give, now and after every change. */
+    /** The edits of [owner] in any of [states], in the same order, now and after every change. */
     fun watch(
         owner: String,
-        state: EditState,
+        states: Set<EditState>,
     ): Flow<List<QueuedEdit>>
 
     /** Stores [repair] in place of any other for the same owner and item. */
