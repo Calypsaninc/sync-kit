@@ -6,6 +6,7 @@ import io.kotest.core.spec.style.FunSpec
 import io.kotest.matchers.collections.shouldBeEmpty
 import io.kotest.matchers.nulls.shouldNotBeNull
 import io.kotest.matchers.shouldBe
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
@@ -128,6 +129,17 @@ class DeleteAndTakeBackTest :
                 device.sent shouldBe ["\"delete list\""]
             }
 
+            test("if sending its creation was cut off and it was refused later, the delete is still sent") {
+                val device = device()
+                device.createList()
+                device.answer = { throw CancellationException("stopped") }
+                shouldThrow<CancellationException> { device.outbox.sendWave() }
+                device.fail(FailureMeaning.REFUSED)
+                device.delete("list").shouldNotBeNull()
+                device.sendAll()
+                device.sent shouldBe ["\"delete list\""]
+            }
+
             test("while its creation is on its way, the delete follows once that is accepted") {
                 val device = device()
                 device.createList()
@@ -150,6 +162,24 @@ class DeleteAndTakeBackTest :
                 device.queued() shouldBe ["\"delete list\""]
                 device.sendAll()
                 device.sent shouldBe ["\"list\"", "\"delete list\""]
+            }
+
+            test("made again after a refused delete, the server still hears of the next delete") {
+                val device = device()
+                device.delete("list").shouldNotBeNull()
+                device.fail(FailureMeaning.REFUSED)
+                device.createList()
+                device.delete("list").shouldNotBeNull()
+                device.queued() shouldBe ["\"delete list\""]
+            }
+
+            test("the same goes if it is deleted while its new creation is on its way and then refused") {
+                val device = device()
+                device.delete("list").shouldNotBeNull()
+                device.fail(FailureMeaning.REFUSED)
+                device.createList()
+                device.whileSending(FailureMeaning.REFUSED) { device.delete("list").shouldNotBeNull() }
+                device.queued() shouldBe ["\"delete list\""]
             }
 
             test("deleted, made again and deleted again leaves the first delete") {
@@ -181,7 +211,11 @@ class DeleteAndTakeBackTest :
                 val device = device()
                 val id = device.edit("hello")
                 device.fail(FailureMeaning.REFUSED)
-                device.outbox.takeBack(id) {} shouldBe TakeBack.TAKEN_BACK
+                val undone = CompletableDeferred<Unit>()
+                device.outbox.takeBack(id) { undone.complete(Unit) } shouldBe TakeBack.TAKEN_BACK
+                undone.isCompleted shouldBe true
+                device.queued().shouldBeEmpty()
+                device.outbox.takeBack(id) { error("must not run") } shouldBe TakeBack.NOT_QUEUED
             }
 
             test("one that may have landed stays, and the device is left alone") {

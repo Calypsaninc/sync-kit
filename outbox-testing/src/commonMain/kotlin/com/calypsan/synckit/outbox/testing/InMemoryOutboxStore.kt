@@ -95,10 +95,10 @@ class InMemoryOutboxStore : OutboxStore {
 
     override fun watch(
         owner: String,
-        state: EditState,
+        states: Set<EditState>,
     ): Flow<List<QueuedEdit>> =
         committed
-            .map { it.ordered { edit -> edit.owner == owner && edit.state == state } }
+            .map { it.ordered { edit -> edit.owner == owner && edit.state in states } }
             .distinctUntilChanged()
 
     private fun Contents.ordered(matches: (QueuedEdit) -> Boolean): List<QueuedEdit> =

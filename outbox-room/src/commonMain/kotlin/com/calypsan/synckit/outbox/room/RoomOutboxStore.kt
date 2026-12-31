@@ -61,10 +61,10 @@ class RoomOutboxStore(
 
     override fun watch(
         owner: String,
-        state: EditState,
+        states: Set<EditState>,
     ): Flow<List<QueuedEdit>> =
         // Room asks again after any change to the table, somebody else's edits included.
-        dao.watch(owner, state.wire).distinctUntilChanged().map { rows -> rows.map { it.toEdit() } }
+        dao.watch(owner, states.map { it.wire }).distinctUntilChanged().map { rows -> rows.map { it.toEdit() } }
 
     override suspend fun saveRepair(repair: Repair) {
         dao.saveRepair(repair.toRow())

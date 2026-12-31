@@ -429,7 +429,14 @@ class OutboxTest :
                 shouldThrow<TimeoutCancellationException> {
                     withTimeout(20.milliseconds) { device.outbox.sendWave() }
                 }
-                device.stored(id).lastError shouldBe null
+                val stopped = device.stored(id)
+                stopped.state shouldBe EditState.SENDING
+                stopped.lastError shouldBe null
+                stopped.failures shouldBe 0
+                val restarted = Device(device.store).signIn()
+                restarted.answer = { failing(FailureMeaning.NOT_DELIVERED) }
+                val _ = restarted.outbox.sendWave()
+                restarted.stored(id).mayHaveLanded shouldBe true
             }
         }
 

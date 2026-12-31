@@ -41,10 +41,10 @@ interface OutboxDao {
         itemId: String,
     ): List<QueuedEditRow>
 
-    @Query("SELECT * FROM outbox_edit WHERE owner = :owner AND state = :state ORDER BY queuedAt, id")
+    @Query("SELECT * FROM outbox_edit WHERE owner = :owner AND state IN (:states) ORDER BY queuedAt, id")
     fun watch(
         owner: String,
-        state: String,
+        states: List<String>,
     ): Flow<List<QueuedEditRow>>
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)

@@ -12,8 +12,6 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.combine
-import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.getAndUpdate
@@ -204,9 +202,12 @@ class Outbox(
         // One that may arrive yet stays, ahead of the delete: arriving after it, it would bring the item back.
         val stillComing = creations.filter { it.mayHaveLanded() && it.state != EditState.GIVEN_UP }
         for (gone in current - stillComing) store.delete(gone.id)
+        // The server may still have the item from before, whatever becomes of its new creation.
+        val isLeftOver = current.any { it.kind == EditKind.DELETE }
+        if (isLeftOver) stillComing.forEach { store.update(it.copy(mayHaveLanded = true)) }
 
         val isDeletedAlready = current.isEmpty() && queued.isNotEmpty()
-        val wasNeverThere = creations.isNotEmpty() && creations.none { it.mayHaveLanded() }
+        val wasNeverThere = !isLeftOver && creations.isNotEmpty() && creations.none { it.mayHaveLanded() }
         if (isDeletedAlready || wasNeverThere) return false
         val justAfter = queued.lastOrNull()?.let { it.queuedAt + 1.milliseconds }
         store.add(
@@ -273,10 +274,7 @@ class Outbox(
     }
 
     /** The edits still to be sent, the one on its way included, oldest first. */
-    fun waiting(): Flow<List<QueuedEdit>> =
-        combine(watch(EditState.SENDING), watch(EditState.WAITING)) { sending, waiting ->
-            (sending + waiting).distinctBy { it.id }.sortedWith(compareBy({ it.queuedAt }, { it.id }))
-        }.distinctUntilChanged()
+    fun waiting(): Flow<List<QueuedEdit>> = watch(EditState.WAITING, EditState.SENDING)
 
     /** The edits given up, oldest first. */
     fun givenUp(): Flow<List<QueuedEdit>> = watch(EditState.GIVEN_UP)
@@ -285,8 +283,8 @@ class Outbox(
     fun setAside(): Flow<List<QueuedEdit>> = watch(EditState.SET_ASIDE)
 
     @OptIn(ExperimentalCoroutinesApi::class)
-    private fun watch(state: EditState): Flow<List<QueuedEdit>> =
-        owner.flatMapLatest { person -> if (person == null) flowOf([]) else store.watch(person, state) }
+    private fun watch(vararg states: EditState): Flow<List<QueuedEdit>> =
+        owner.flatMapLatest { person -> if (person == null) flowOf([]) else store.watch(person, states.toSet()) }
 
     /** Sends a given-up edit again, with all its tries back, and then what was set aside with it. */
     suspend fun retry(editId: String) {

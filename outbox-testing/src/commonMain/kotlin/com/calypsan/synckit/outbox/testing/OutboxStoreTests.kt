@@ -135,7 +135,11 @@ private fun FunSpec.editTests(newStore: suspend () -> OutboxStore) {
         coroutineScope {
             val seen = Channel<List<String>>(Channel.UNLIMITED)
             val watcher =
-                launch { store.watch("ann", EditState.WAITING).collect { edits -> seen.send(edits.map { it.id }) } }
+                launch {
+                    store
+                        .watch("ann", setOf(EditState.WAITING, EditState.SENDING))
+                        .collect { edits -> seen.send(edits.map { "${it.id} ${it.state.wire}" }) }
+                }
 
             suspend fun expect(ids: List<String>) {
                 withClue("Waiting to see $ids") { withTimeout(PATIENCE) { seen.receiveAsFlow().first { it == ids } } }
@@ -143,7 +147,15 @@ private fun FunSpec.editTests(newStore: suspend () -> OutboxStore) {
             expect([])
             store.add(edit("hers", owner = "bea"))
             store.add(edit("e1"))
-            expect(["e1"])
+            val e1Waits = "e1 waiting"
+            expect([e1Waits])
+            store.add(edit("e0"))
+            expect(["e0 waiting", e1Waits])
+            // Still there while it changes from one to the other, and in the same place.
+            store.update(edit("e0", state = EditState.SENDING))
+            expect(["e0 sending", e1Waits])
+            store.delete("e0")
+            expect([e1Waits])
             store.update(edit("e1", state = EditState.GIVEN_UP))
             expect([])
             watcher.cancel()
