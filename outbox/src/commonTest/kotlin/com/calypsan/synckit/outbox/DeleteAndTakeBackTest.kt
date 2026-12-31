@@ -96,6 +96,18 @@ class DeleteAndTakeBackTest :
                 device.queued().shouldBeEmpty()
             }
 
+            test("the delete is still sent if a creation was queued behind the upsert on its way") {
+                val device = device()
+                device.edit("upsert", item = "list", kind = EditKind.UPSERT)
+                device.whileSending(meaning = null) {
+                    device.createList()
+                    device.delete("list").shouldNotBeNull()
+                }
+                device.sendAll()
+                device.sent shouldBe ["\"upsert\"", "\"delete list\""]
+                device.queued().shouldBeEmpty()
+            }
+
             test("an upsert that never left is dropped, and the delete still goes") {
                 val device = device()
                 device.edit("upsert", item = "list", kind = EditKind.UPSERT)

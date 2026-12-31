@@ -210,7 +210,7 @@ class Outbox(
         }
 
         val isDeletedAlready = current.isEmpty() && queued.isNotEmpty()
-        val wasNeverThere = !isLeftOver && creations.isNotEmpty() && creations.none { it.mayHaveLanded() }
+        val wasNeverThere = !isLeftOver && creations.isNotEmpty() && current.none { it.mayHaveLanded() }
         if (isDeletedAlready || wasNeverThere) return false
         val justAfter = queued.lastOrNull()?.let { it.queuedAt + 1.milliseconds }
         store.add(
