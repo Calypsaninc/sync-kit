@@ -14,7 +14,8 @@ This is the one instruction file for every coding agent; `CLAUDE.md` is a link t
 ## Commands
 
 - Everything a Linux host can run: `./gradlew verifyLinux`
-- Everything a macOS host can run: `./gradlew verifyMac`. CI runs both.
+- Everything a macOS host can run: `./gradlew verifyMac`
+- Only the iOS tests: `./gradlew verifyIos`. CI runs this and `verifyLinux`.
 - One module's JVM tests: `./gradlew :contract:jvmTest`
 - A single spec: `./gradlew :contract:jvmTest --tests "com.calypsan.synckit.architecture.LayeringSpec"`
 - Format: `./gradlew ktlintFormat`

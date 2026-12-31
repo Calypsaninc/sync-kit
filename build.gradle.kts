@@ -122,9 +122,15 @@ tasks.register("verifyLinux") {
     dependsOn(":contract:linuxX64Test")
 }
 
+tasks.register("verifyIos") {
+    group = "verification"
+    description = "Only what needs a Mac: the iOS test lane. CI runs this beside verifyLinux, which covers the rest."
+    dependsOn(":contract:iosSimulatorArm64Test")
+}
+
 tasks.register("verifyMac") {
     group = "verification"
     description = "Lint plus every test lane and build a macOS host can run, the iOS lane included."
     dependsOn(everyHostChecks, buildLogicTests)
-    dependsOn(":contract:iosSimulatorArm64Test")
+    dependsOn("verifyIos")
 }

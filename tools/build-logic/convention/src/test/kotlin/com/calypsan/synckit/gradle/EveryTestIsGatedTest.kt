@@ -20,7 +20,7 @@ class EveryTestIsGatedTest {
     fun `CI runs the whole gate rather than its own list of tasks`() {
         val gradleRuns = ciWorkflow.lines().filter { "./gradlew" in it }.map { it.trim() }
         assertEquals(
-            listOf("run: ./gradlew verifyLinux --continue", "run: ./gradlew verifyMac --continue"),
+            listOf("run: ./gradlew verifyLinux --continue", "run: ./gradlew verifyIos --continue"),
             gradleRuns,
         )
     }
