@@ -141,23 +141,29 @@ private fun FunSpec.editTests(newStore: suspend () -> OutboxStore) {
                         .collect { edits -> seen.send(edits.map { "${it.id} ${it.state.wire}" }) }
                 }
 
-            suspend fun expect(ids: List<String>) {
-                withClue("Waiting to see $ids") { withTimeout(PATIENCE) { seen.receiveAsFlow().first { it == ids } } }
+            // The very next thing it gives, apart from repeats, so nothing wrong may show up in between.
+            suspend fun expect(
+                next: List<String>,
+                after: List<String>?,
+            ) {
+                withClue("Waiting to see $next") {
+                    withTimeout(PATIENCE) { seen.receiveAsFlow().first { it != after } } shouldBe next
+                }
             }
-            expect([])
+            expect([], after = null)
             store.add(edit("hers", owner = "bea"))
             store.add(edit("e1"))
             val e1Waits = "e1 waiting"
-            expect([e1Waits])
+            expect([e1Waits], after = [])
             store.add(edit("e0"))
-            expect(["e0 waiting", e1Waits])
+            expect(["e0 waiting", e1Waits], after = [e1Waits])
             // Still there while it changes from one to the other, and in the same place.
             store.update(edit("e0", state = EditState.SENDING))
-            expect(["e0 sending", e1Waits])
+            expect(["e0 sending", e1Waits], after = ["e0 waiting", e1Waits])
             store.delete("e0")
-            expect([e1Waits])
+            expect([e1Waits], after = ["e0 sending", e1Waits])
             store.update(edit("e1", state = EditState.GIVEN_UP))
-            expect([])
+            expect([], after = [e1Waits])
             watcher.cancel()
         }
     }

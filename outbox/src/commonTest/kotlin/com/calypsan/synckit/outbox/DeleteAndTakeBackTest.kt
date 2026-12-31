@@ -170,7 +170,9 @@ class DeleteAndTakeBackTest :
                 device.fail(FailureMeaning.REFUSED)
                 device.createList()
                 device.delete("list").shouldNotBeNull()
-                device.queued() shouldBe ["\"delete list\""]
+                device.sendAll()
+                device.sent shouldBe ["\"delete list\""]
+                device.queued().shouldBeEmpty()
             }
 
             test("the same goes if it is deleted while its new creation is on its way and then refused") {
@@ -179,7 +181,21 @@ class DeleteAndTakeBackTest :
                 device.fail(FailureMeaning.REFUSED)
                 device.createList()
                 device.whileSending(FailureMeaning.REFUSED) { device.delete("list").shouldNotBeNull() }
-                device.queued() shouldBe ["\"delete list\""]
+                device.sendAll()
+                device.sent shouldBe ["\"list\"", "\"delete list\""]
+                device.queued().shouldBeEmpty()
+            }
+
+            test("newWork ticks when a refused creation lets the delete behind it go") {
+                val device = device()
+                device.createList()
+                device.fail(FailureMeaning.NO_ANSWER)
+                device.delete("list").shouldNotBeNull()
+                val before = device.outbox.newWork.value
+                device.fail(FailureMeaning.REFUSED)
+                device.outbox.newWork.value shouldBe before + 1
+                device.sendAll()
+                device.sent shouldBe ["\"delete list\""]
             }
 
             test("deleted, made again and deleted again leaves the first delete") {

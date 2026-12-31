@@ -384,6 +384,8 @@ class Outbox(
                     }
                 }
             if (outcome == Outcome.GIVEN_UP) newRepairs.tick()
+            // It is gone, which may have let the delete behind it go.
+            if (outcome == null) newWork.tick()
             outcome
         }
     }
