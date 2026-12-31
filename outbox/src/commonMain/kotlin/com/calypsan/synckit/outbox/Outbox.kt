@@ -200,11 +200,14 @@ class Outbox(
             owe(gone)
         }
         // One that may arrive yet stays, ahead of the delete: arriving after it, it would bring the item back.
-        val stillComing = creations.filter { it.mayHaveLanded() && it.state != EditState.GIVEN_UP }
+        val stillComing =
+            current.filter { it.canMakeItsItem() && it.mayHaveLanded() && it.state != EditState.GIVEN_UP }
         for (gone in current - stillComing) store.delete(gone.id)
-        // The server may still have the item from before, whatever becomes of its new creation.
+        // The server may have the item from before, even if it refuses the edit that is still coming.
         val isLeftOver = current.any { it.kind == EditKind.DELETE }
-        if (isLeftOver) stillComing.forEach { store.update(it.copy(mayHaveLanded = true)) }
+        for (coming in stillComing.filter { isLeftOver || it.kind == EditKind.UPSERT }) {
+            store.update(coming.copy(mayHaveLanded = true))
+        }
 
         val isDeletedAlready = current.isEmpty() && queued.isNotEmpty()
         val wasNeverThere = !isLeftOver && creations.isNotEmpty() && creations.none { it.mayHaveLanded() }
@@ -583,6 +586,9 @@ class Outbox(
         const val INTERRUPTED = "SEND_INTERRUPTED"
     }
 }
+
+/** Whether the server has the item once it accepts this, even if it didn't before. */
+private fun QueuedEdit.canMakeItsItem(): Boolean = kind == EditKind.CREATE || kind == EditKind.UPSERT
 
 /** Whether the server may have it. One on its way counts, since nobody knows yet. */
 private fun QueuedEdit.mayHaveLanded(): Boolean = mayHaveLanded || state == EditState.SENDING

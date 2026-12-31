@@ -73,6 +73,37 @@ class DeleteAndTakeBackTest :
                 device.queued() shouldBe ["\"rename\""]
             }
 
+            test("an upsert that was cut off goes again before the delete, or it could bring the item back") {
+                val device = device()
+                device.edit("upsert", item = "list", kind = EditKind.UPSERT)
+                device.answer = {
+                    device.delete("list").shouldNotBeNull()
+                    throw CancellationException("stopped")
+                }
+                shouldThrow<CancellationException> { device.outbox.sendWave() }
+                device.sent.clear()
+                device.sendAll()
+                device.sent shouldBe ["\"upsert\"", "\"delete list\""]
+                device.queued().shouldBeEmpty()
+            }
+
+            test("the delete is still sent if the upsert on its way is refused") {
+                val device = device()
+                device.edit("upsert", item = "list", kind = EditKind.UPSERT)
+                device.whileSending(FailureMeaning.REFUSED) { device.delete("list").shouldNotBeNull() }
+                device.sendAll()
+                device.sent shouldBe ["\"upsert\"", "\"delete list\""]
+                device.queued().shouldBeEmpty()
+            }
+
+            test("an upsert that never left is dropped, and the delete still goes") {
+                val device = device()
+                device.edit("upsert", item = "list", kind = EditKind.UPSERT)
+                device.delete("list").shouldNotBeNull()
+                device.sendAll()
+                device.sent shouldBe ["\"delete list\""]
+            }
+
             test("deleting it twice sends one delete, and a refused delete can be made again") {
                 val device = device()
                 device.delete("list").shouldNotBeNull()
