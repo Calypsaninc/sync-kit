@@ -156,7 +156,7 @@ class Outbox(
      *
      * Returns null when there is nothing to tell the server: it never had the item, or a delete is queued already.
      *
-     * After a lost answer the server may be asked to delete something it doesn't have, and must accept that.
+     * The server may be asked to delete something it doesn't have, and must accept that.
      */
     suspend fun <T : Any> delete(
         person: String,
@@ -203,14 +203,10 @@ class Outbox(
         val stillComing =
             current.filter { it.canMakeItsItem() && it.mayHaveLanded() && it.state != EditState.GIVEN_UP }
         for (gone in current - stillComing) store.delete(gone.id)
-        // The server may have the item from before, even if it refuses the edit that is still coming.
-        val isLeftOver = current.any { it.kind == EditKind.DELETE }
-        for (coming in stillComing.filter { isLeftOver || it.kind == EditKind.UPSERT }) {
-            store.update(coming.copy(mayHaveLanded = true))
-        }
 
         val isDeletedAlready = current.isEmpty() && queued.isNotEmpty()
-        val wasNeverThere = !isLeftOver && creations.isNotEmpty() && current.none { it.mayHaveLanded() }
+        // Only sure if it was made here and nothing about it ever left. An earlier delete means the server had it.
+        val wasNeverThere = creations.isNotEmpty() && current.none { it.mayHaveLanded() || it.kind == EditKind.DELETE }
         if (isDeletedAlready || wasNeverThere) return false
         val justAfter = queued.lastOrNull()?.let { it.queuedAt + 1.milliseconds }
         store.add(
@@ -500,10 +496,9 @@ class Outbox(
 
     /** Gives [edit] up, or returns null if nobody needs to know: the item has been deleted in the meantime. */
     private suspend fun giveUp(edit: QueuedEdit): Outcome? {
-        val deletion = unsent(edit.owner).find { it.kind == EditKind.DELETE && edit.id in it.waitsFor }
-        if (deletion != null) {
+        val isDeleted = unsent(edit.owner).any { it.kind == EditKind.DELETE && edit.id in it.waitsFor }
+        if (isDeleted) {
             store.delete(edit.id)
-            if (!edit.mayHaveLanded) store.delete(deletion.id)
             return null
         }
         store.update(edit.copy(state = EditState.GIVEN_UP))

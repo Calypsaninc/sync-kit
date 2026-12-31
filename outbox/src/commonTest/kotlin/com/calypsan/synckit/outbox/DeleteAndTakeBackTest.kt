@@ -191,11 +191,25 @@ class DeleteAndTakeBackTest :
                 device.sent shouldBe ["\"list\"", "\"delete list\""]
             }
 
-            test("while its creation is on its way and then refused, nobody hears of it again") {
+            test("while its creation is on its way and then refused, nobody is told, and the delete is sent to be sure") {
                 val device = device()
                 device.createList()
                 device.whileSending(FailureMeaning.REFUSED) { device.delete("list").shouldNotBeNull() }
+                device.store.edits("ann", EditState.GIVEN_UP).shouldBeEmpty()
+                device.outbox.repairs().shouldBeEmpty()
+                device.sendAll()
+                device.sent shouldBe ["\"list\"", "\"delete list\""]
                 device.queued().shouldBeEmpty()
+            }
+
+            test("the same goes if an earlier upsert was given up but may have landed") {
+                val device = device()
+                device.edit("upsert", item = "list", kind = EditKind.UPSERT)
+                device.fail(FailureMeaning.UNREADABLE_ANSWER)
+                device.createList()
+                device.whileSending(FailureMeaning.REFUSED) { device.delete("list").shouldNotBeNull() }
+                device.sendAll()
+                device.sent shouldBe ["\"list\"", "\"delete list\""]
             }
 
             test("while its creation is on its way and the answer can't be read, the delete is still sent") {
