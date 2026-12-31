@@ -58,6 +58,8 @@ class EveryTestIsGatedTest {
             mapOf(
                 "contract/src/commonTest" to ":contract:jvmTest",
                 "contract/src/jvmTest" to ":contract:jvmTest",
+                "outbox/src/commonTest" to ":outbox:jvmTest",
+                "outbox-testing/src/commonTest" to ":outbox-testing:jvmTest",
                 "tools/build-logic/convention/src/test" to ":convention:test",
             )
     }
