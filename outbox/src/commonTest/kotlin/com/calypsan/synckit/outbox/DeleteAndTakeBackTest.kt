@@ -8,8 +8,8 @@ import io.kotest.matchers.nulls.shouldNotBeNull
 import io.kotest.matchers.shouldBe
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
-import kotlinx.coroutines.launch
 
 private val list = ItemRef("notes", "list")
 
@@ -31,11 +31,11 @@ private suspend fun Device.fail(meaning: FailureMeaning) {
 /** Everything still stored, whatever its state. */
 private suspend fun Device.queued() = EditState.entries.flatMap { store.edits("ann", it) }.map { it.payload }
 
-/** Starts sending, runs [meanwhile] while the first edit is on its way, and then lets the server answer [meaning]. */
+/** Starts sending, runs [meanwhile] while the first edit is on its way, and then lets the server answer [meaning]. Returns that wave. */
 private suspend fun Device.whileSending(
     meaning: FailureMeaning?,
     meanwhile: suspend () -> Unit,
-) {
+): Wave {
     val onItsWay = CompletableDeferred<Unit>()
     val mayAnswer = CompletableDeferred<Unit>()
     answer = {
@@ -43,11 +43,12 @@ private suspend fun Device.whileSending(
         mayAnswer.await()
         if (meaning == null) accepted else failing(meaning)
     }
-    coroutineScope {
-        launch { val _ = outbox.sendWave() }
+    return coroutineScope {
+        val wave = async { outbox.sendWave() }
         onItsWay.await()
         meanwhile()
         mayAnswer.complete(Unit)
+        wave.await()
     }
 }
 
@@ -90,7 +91,7 @@ class DeleteAndTakeBackTest :
             test("the delete is still sent if the upsert on its way is refused") {
                 val device = device()
                 device.edit("upsert", item = "list", kind = EditKind.UPSERT)
-                device.whileSending(FailureMeaning.REFUSED) { device.delete("list").shouldNotBeNull() }
+                val _ = device.whileSending(FailureMeaning.REFUSED) { device.delete("list").shouldNotBeNull() }
                 device.sendAll()
                 device.sent shouldBe ["\"upsert\"", "\"delete list\""]
                 device.queued().shouldBeEmpty()
@@ -99,10 +100,11 @@ class DeleteAndTakeBackTest :
             test("the delete is still sent if a creation was queued behind the upsert on its way") {
                 val device = device()
                 device.edit("upsert", item = "list", kind = EditKind.UPSERT)
-                device.whileSending(meaning = null) {
-                    device.createList()
-                    device.delete("list").shouldNotBeNull()
-                }
+                val _ =
+                    device.whileSending(meaning = null) {
+                        device.createList()
+                        device.delete("list").shouldNotBeNull()
+                    }
                 device.sendAll()
                 device.sent shouldBe ["\"upsert\"", "\"delete list\""]
                 device.queued().shouldBeEmpty()
@@ -186,7 +188,7 @@ class DeleteAndTakeBackTest :
             test("while its creation is on its way, the delete follows once that is accepted") {
                 val device = device()
                 device.createList()
-                device.whileSending(meaning = null) { device.delete("list").shouldNotBeNull() }
+                val _ = device.whileSending(meaning = null) { device.delete("list").shouldNotBeNull() }
                 device.sendAll()
                 device.sent shouldBe ["\"list\"", "\"delete list\""]
             }
@@ -194,7 +196,8 @@ class DeleteAndTakeBackTest :
             test("while its creation is on its way and then refused, nobody is told, and the delete is sent to be sure") {
                 val device = device()
                 device.createList()
-                device.whileSending(FailureMeaning.REFUSED) { device.delete("list").shouldNotBeNull() }
+                val wave = device.whileSending(FailureMeaning.REFUSED) { device.delete("list").shouldNotBeNull() }
+                wave shouldBe Wave(stillWaiting = 1)
                 device.store.edits("ann", EditState.GIVEN_UP).shouldBeEmpty()
                 device.outbox.repairs().shouldBeEmpty()
                 device.sendAll()
@@ -207,7 +210,7 @@ class DeleteAndTakeBackTest :
                 device.edit("upsert", item = "list", kind = EditKind.UPSERT)
                 device.fail(FailureMeaning.UNREADABLE_ANSWER)
                 device.createList()
-                device.whileSending(FailureMeaning.REFUSED) { device.delete("list").shouldNotBeNull() }
+                val _ = device.whileSending(FailureMeaning.REFUSED) { device.delete("list").shouldNotBeNull() }
                 device.sendAll()
                 device.sent shouldBe ["\"list\"", "\"delete list\""]
             }
@@ -215,7 +218,7 @@ class DeleteAndTakeBackTest :
             test("while its creation is on its way and the answer can't be read, the delete is still sent") {
                 val device = device()
                 device.createList()
-                device.whileSending(FailureMeaning.UNREADABLE_ANSWER) { device.delete("list").shouldNotBeNull() }
+                val _ = device.whileSending(FailureMeaning.UNREADABLE_ANSWER) { device.delete("list").shouldNotBeNull() }
                 device.queued() shouldBe ["\"delete list\""]
                 device.sendAll()
                 device.sent shouldBe ["\"list\"", "\"delete list\""]
@@ -237,7 +240,7 @@ class DeleteAndTakeBackTest :
                 device.delete("list").shouldNotBeNull()
                 device.fail(FailureMeaning.REFUSED)
                 device.createList()
-                device.whileSending(FailureMeaning.REFUSED) { device.delete("list").shouldNotBeNull() }
+                val _ = device.whileSending(FailureMeaning.REFUSED) { device.delete("list").shouldNotBeNull() }
                 device.sendAll()
                 device.sent shouldBe ["\"list\"", "\"delete list\""]
                 device.queued().shouldBeEmpty()
@@ -302,9 +305,10 @@ class DeleteAndTakeBackTest :
             test("one that is on its way stays too") {
                 val device = device()
                 val id = device.edit("hello")
-                device.whileSending(meaning = null) {
-                    device.outbox.takeBack(id) { error("must not run") } shouldBe TakeBack.MAY_HAVE_LANDED
-                }
+                val _ =
+                    device.whileSending(meaning = null) {
+                        device.outbox.takeBack(id) { error("must not run") } shouldBe TakeBack.MAY_HAVE_LANDED
+                    }
                 device.outbox.takeBack(id) { error("must not run") } shouldBe TakeBack.NOT_QUEUED
             }
 
