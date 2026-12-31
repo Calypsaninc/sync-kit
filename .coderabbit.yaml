@@ -1,0 +1,72 @@
+# yaml-language-server: $schema=https://coderabbit.ai/integrations/schema.v2.json
+language: en-US
+
+reviews:
+  # Every finding, small ones included. This is a library: a mistake here reaches every app that uses it.
+  profile: assertive
+  auto_review:
+    # Review drafts and stacked pull requests too, and never stop part-way through a long one.
+    drafts: true
+    base_branches: [".*"]
+    auto_pause_after_reviewed_commits: 0
+  # A review that broke must not look like one that passed.
+  fail_commit_status: true
+  # Show what a review left out.
+  review_details: true
+
+  # Pull request descriptions are written by their authors.
+  high_level_summary: false
+  suggested_labels: false
+  suggested_reviewers: false
+  in_progress_fortune: false
+
+  pre_merge_checks:
+    title:
+      mode: warning
+      requirements: >-
+        A gitmoji, then a Conventional Commits type, an optional scope, a colon and a short summary, such as
+        "✨ feat(contract): add the sync message format".
+    # The architecture tests already require documentation on public types.
+    docstrings:
+      mode: "off"
+
+  tools:
+    # The build runs detekt 2 on Kotlin 2.5. CodeRabbit has detekt 1, which can't read this project's configuration.
+    detekt:
+      enabled: false
+
+  path_instructions:
+    - path: "**/src/commonMain/**/*.kt"
+      instructions: |
+        Shared code of an offline-first sync library, compiled for the JVM, iOS, tvOS, Linux and JavaScript.
+        Look hardest for ways an edit could be lost, applied twice or overwritten by an older one, and for ways two
+        devices could end up with different data and not notice.
+        Check that:
+        - CancellationException is always thrown on, never caught as a failure.
+        - Shared state is safe when coroutines run at the same time, and nothing suspends while holding a lock it needs.
+        - Time, ids and randomness are passed in, never read from the system.
+        - Nothing names or assumes a particular app.
+        - Anything an app doesn't need is internal.
+    - path: "contract/src/commonMain/**/*.kt"
+      instructions: |
+        These types are the wire format. Apps already in use keep running old versions, so a renamed or removed field, a
+        changed type, or a new field without a default is a serious finding. Consider both directions: an old app
+        reading what a new server sends, and a new app reading what an old server sends.
+    - path: "**/src/*Test/**/*.kt"
+      instructions: |
+        Kotest specs. Point out tests that would still pass if the code they cover were wrong, and missing cases for
+        failure, cancellation, repeated messages and messages out of order. Fakes hold state in memory; no mocks.
+    - path: "tools/build-logic/**"
+      instructions: |
+        The checks that guard the library. A check that finds nothing to look at must fail, not pass.
+    - path: ".github/workflows/**"
+      instructions: |
+        The repository is public, so a pull request can come from anyone. Its code must only ever run on GitHub's own
+        machines, with read-only permissions and no secrets.
+
+knowledge_base:
+  code_guidelines:
+    filePatterns: ["AGENTS.md"]
+
+chat:
+  art: false
