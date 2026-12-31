@@ -12,6 +12,7 @@ import com.calypsan.synckit.outbox.Repair
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
+import kotlinx.serialization.json.Json
 import kotlin.time.Instant
 
 /**
@@ -103,6 +104,7 @@ private fun QueuedEdit.toRow() =
         lastTriedAt = lastTriedAt?.toEpochMilliseconds(),
         lastError = lastError,
         mayHaveLanded = mayHaveLanded,
+        waitsFor = Json.encodeToString(waitsFor),
     )
 
 private fun Repair.toRow() = RepairRow(owner = owner, channel = item.channel, itemId = item.id, requestId = requestId)
@@ -120,4 +122,5 @@ private fun QueuedEditRow.toEdit() =
         lastTriedAt = lastTriedAt?.let { Instant.fromEpochMilliseconds(it) },
         lastError = lastError,
         mayHaveLanded = mayHaveLanded,
+        waitsFor = Json.decodeFromString(waitsFor),
     )
