@@ -33,8 +33,8 @@ import kotlin.time.Instant
  * - Edits of one item are sent in the order they were made, one at a time. Different items don't wait for each other.
  * - Being offline costs an edit nothing. Only an answer from the server uses up a try: see [FailureMeaning].
  * - An edit that must not be sent twice is never sent again by itself once it may have reached the server.
- * - An edit that is given up stays until the person sends it again or lets it go, or 30 days pass, and its item is owed
- *   a [Repair].
+ * - An edit that is given up stays until the person sends it again or lets it go, or 30 days pass.
+ * - Once an edit is accepted, given up or let go, its item is owed a [Repair]: the device has to read it again.
  * - An edit is only ever sent as the person who made it. With nobody signed in, nothing is sent.
  *
  * It never starts anything by itself: the app calls [sendWave] when [newWork] ticks, when a connection comes back, and
@@ -70,7 +70,7 @@ class Outbox(
     val newWork: StateFlow<Long>
         field = MutableStateFlow(0L)
 
-    /** Ticks when an item is owed a repair, or one it is owed no longer has to wait for an edit. Signing in ticks it too, for
+    /** Ticks when an item is owed a repair. Signing in ticks it too, for
      * repairs from before the app started. */
     val newRepairs: StateFlow<Long>
         field = MutableStateFlow(0L)
@@ -235,8 +235,11 @@ class Outbox(
         // The answer is here, so it is kept even if the wave is being cancelled.
         return withContext(NonCancellable) {
             if (failure == null) {
-                store.delete(id)
-                if (store.repairs(person).any { it.item == edit.item }) newRepairs.tick()
+                store.inTransaction {
+                    store.delete(id)
+                    owe(edit)
+                }
+                newRepairs.tick()
                 return@withContext Outcome.SENT
             }
             val outcome =

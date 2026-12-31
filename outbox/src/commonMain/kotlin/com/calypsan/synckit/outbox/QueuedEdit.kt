@@ -58,10 +58,10 @@ data class QueuedEdit(
 )
 
 /**
- * An item that shows an edit the server never accepted, and so has to be read from the server again.
+ * An item to read from the server again, because an edit of it is over.
  *
- * Nothing else would put it right: its revision has not changed, so neither catching up nor comparing fingerprints would
- * notice. [requestId] names this request, so that settling it leaves a newer one alone.
+ * If the edit was given up, the device still shows it, and nothing else would put that right: the item's revision has not
+ * changed. If it was accepted, the device may have passed over somebody else's change while the edit was waiting. [requestId] names this request, so that settling it leaves a newer one alone.
  */
 data class Repair(
     val owner: String,

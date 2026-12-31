@@ -627,23 +627,14 @@ class OutboxTest :
                 device.outbox.repairs() shouldBe []
             }
 
-            test("a repair that had to wait for an edit is announced once that is sent") {
+            test("an accepted edit owes its item a repair, even if the wave is stopped right after") {
                 val device = device()
-                device.outbox.dismiss(device.edit("one"))
-                device.edit("two")
-                val before = device.outbox.newRepairs.value
-                val _ = device.outbox.sendWave()
-                device.outbox.newRepairs.value shouldBe before + 1
-            }
-
-            test("such a repair is announced even if the wave is stopped right after") {
-                val device = device()
-                device.outbox.dismiss(device.edit("one", item = "a"))
-                device.edit("two", item = "a")
+                device.edit("accepted", item = "a")
                 device.edit("stopped", item = "b")
                 val before = device.outbox.newRepairs.value
                 device.answer = { if (it.item.id == "b") throw CancellationException("stopped") else accepted }
                 shouldThrow<CancellationException> { device.outbox.sendWave() }
+                device.outbox.repairs().map { it.item } shouldBe [ItemRef("notes", "a")]
                 device.outbox.newRepairs.value shouldBe before + 1
             }
 

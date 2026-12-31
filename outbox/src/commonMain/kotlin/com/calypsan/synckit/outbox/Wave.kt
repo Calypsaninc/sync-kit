@@ -4,10 +4,7 @@ import kotlin.time.Duration
 
 /** What one [Outbox.sendWave] came to. */
 data class Wave(
-    /**
-     * The items whose edit the server accepted. The device should read them again, once no other edit of theirs is
-     * waiting: it left the server's version alone until now.
-     */
+    /** The items whose edit the server accepted. */
     val sent: List<ItemRef> = [],
     /** Edits the server never judged. They stay, at no cost, until it can be reached. */
     val unanswered: Int = 0,
