@@ -5,7 +5,8 @@ reviews:
   # Every finding, small ones included. This is a library: a mistake here reaches every app that uses it.
   profile: assertive
   auto_review:
-    # Review stacked pull requests too, not only those into main, and never stop part-way through a long one.
+    # Review drafts and stacked pull requests too, and never stop part-way through a long one.
+    drafts: true
     base_branches: [".*"]
     auto_pause_after_reviewed_commits: 0
   # A review that broke must not look like one that passed.
