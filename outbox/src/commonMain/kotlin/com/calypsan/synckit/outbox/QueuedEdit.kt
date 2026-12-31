@@ -33,7 +33,7 @@ enum class EditState(
 
     /**
      * It can't be sent, because it waits for an item whose creation was given up. It waits again once that is sent again,
-     * and goes if that is let go of.
+     * and goes if that is let go of. Until then the device keeps showing it.
      */
     SET_ASIDE("set_aside"),
 

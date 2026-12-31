@@ -69,7 +69,7 @@ class DependentEditsTest :
         }
 
         context("when creating the item is given up") {
-            test("everything that waits for it is set aside, through any number of steps, and owed a repair") {
+            test("everything that waits for it is set aside, through any number of steps, and stays on the device") {
                 val device = device()
                 val listId = device.createList()
                 val listUpdate = device.edit("rename", item = "list")
@@ -84,8 +84,8 @@ class DependentEditsTest :
                     .map { it.id } shouldContainExactlyInAnyOrder
                     [listUpdate, entryId, entryUpdate]
                 device.outbox.repairs().map { it.item } shouldContainExactlyInAnyOrder
-                    [list, entry, ItemRef("notes", "other")]
-                device.outbox.isWaiting(entry) shouldBe false
+                    [list, ItemRef("notes", "other")]
+                device.outbox.isWaiting(entry) shouldBe true
                 device.sent shouldBe ["\"list\"", "\"elsewhere\""]
             }
 
@@ -96,6 +96,30 @@ class DependentEditsTest :
                 val entryId = device.createEntry()
                 val entryUpdate = device.edit("change", item = "entry")
                 device.idsIn(EditState.SET_ASIDE) shouldContainExactlyInAnyOrder [entryId, entryUpdate]
+            }
+
+            test("a newer edit doesn't overtake one of its item that is set aside") {
+                val device = device()
+                val listId = device.createList()
+                device.edit("older", item = "other", needs = [list])
+                device.refuse("list")
+                device.edit("newer", item = "other")
+                device.outbox.sendWave() shouldBe Wave(stillWaiting = 1)
+                device.sent.clear()
+                device.outbox.retry(listId)
+                while (device.outbox.sendWave().stillWaiting > 0) Unit
+                device.sent shouldBe ["\"list\"", "\"older\"", "\"newer\""]
+            }
+
+            test("a newer edit goes once the one set aside before it is let go of") {
+                val device = device()
+                val listId = device.createList()
+                device.edit("older", item = "other", needs = [list])
+                val newer = device.edit("newer", item = "other")
+                device.refuse("list")
+                device.outbox.dismiss(listId)
+                device.idsIn(EditState.WAITING) shouldBe [newer]
+                device.outbox.sendWave().sent shouldBe [ItemRef("notes", "other")]
             }
 
             test("sending it again brings the others back, in order") {
@@ -148,7 +172,11 @@ class DependentEditsTest :
                 val _ = device.outbox.sendWave()
                 device.stored(listId).state shouldBe EditState.GIVEN_UP
                 device.now += 11.days
+                device.outbox.repairs().map { it.item } shouldBe [list]
+                val before = device.outbox.newRepairs.value
                 val _ = device.outbox.sendWave()
+                device.outbox.repairs().map { it.item } shouldContainExactlyInAnyOrder [list, entry]
+                device.outbox.newRepairs.value shouldBe before + 1
                 device.store.find(listId) shouldBe null
                 device.store.find(entryId) shouldBe null
             }
@@ -161,6 +189,27 @@ class DependentEditsTest :
                 val entryId = device.createEntry()
                 val new = device.edit("list 2", item = "list", kind = EditKind.CREATE, replacesQueued = true)
                 device.stored(entryId).waitsFor shouldBe [new]
+            }
+
+            test("the new one goes first, ahead of edits made before it") {
+                val device = device()
+                device.createList()
+                device.edit("rename", item = "list")
+                device.createEntry()
+                device.now += 1.seconds
+                device.edit("list 2", item = "list", kind = EditKind.CREATE, replacesQueued = true)
+                repeat(4) { val _ = device.outbox.sendWave() }
+                device.sent.first() shouldBe "\"list 2\""
+                device.sent shouldContainExactlyInAnyOrder ["\"list 2\"", "\"rename\"", "\"entry\""]
+            }
+
+            test("one from before a delete stays, so the item is there in the end") {
+                val device = device()
+                device.createList()
+                device.edit("gone", item = "list", kind = EditKind.DELETE)
+                device.edit("list 2", item = "list", kind = EditKind.CREATE, replacesQueued = true)
+                repeat(4) { val _ = device.outbox.sendWave() }
+                device.sent shouldBe ["\"list\"", "\"gone\"", "\"list 2\""]
             }
 
             test("replacing a given-up one brings back what was set aside with it") {
