@@ -1,0 +1,64 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+# Least privilege: nothing in CI writes to the repository.
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+# GitHub's own machines only. This repository is public, so a pull request can come from anyone, and its code must never
+# run on a machine that belongs to somebody.
+jobs:
+  linux:
+    name: Verify on Linux
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Set up JDK 25
+        uses: actions/setup-java@v6.3.0
+        with:
+          distribution: temurin
+          java-version: '25'
+
+      - name: Verify
+        run: ./gradlew verifyLinux --continue
+
+      - name: Upload reports
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: reports-linux
+          path: '**/build/reports/'
+
+  mac:
+    name: Verify on macOS
+    runs-on: macos-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Set up JDK 25
+        uses: actions/setup-java@v6.3.0
+        with:
+          distribution: temurin
+          java-version: '25'
+
+      - name: Verify
+        run: ./gradlew verifyMac --continue
+
+      - name: Upload reports
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: reports-mac
+          path: '**/build/reports/'
