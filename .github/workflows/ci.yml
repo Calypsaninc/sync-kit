@@ -58,7 +58,8 @@ jobs:
       - name: Look for anything the build could see
         id: diff
         run: |
-          files=$(git diff --name-only HEAD^1 HEAD)
+          # Without rename detection, so a code file renamed to a document still counts as code removed.
+          files=$(git diff --no-renames --name-only HEAD^1 HEAD)
           echo "$files"
           # Only files listed here are left out, so a new kind of file is tested until someone decides otherwise.
           harmless='^(.*\.md|LICENSE|\.coderabbit\.yaml|\.github/dependabot\.yml)$'
