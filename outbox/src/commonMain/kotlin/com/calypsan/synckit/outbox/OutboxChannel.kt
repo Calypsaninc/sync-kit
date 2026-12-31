@@ -25,6 +25,9 @@ class OutboxChannel<T : Any>(
 
 /** Sends one edit to the server, as [QueuedEdit.owner] and nobody else. */
 fun interface EditSender {
-    /** Fails with what the server said, or with why it could not be asked. Something thrown counts as server trouble. */
+    /**
+     * Fails with what the server said, or with why it could not be asked. Something thrown counts as server trouble,
+     * and a timeout of the sender's own as no answer.
+     */
     suspend fun send(edit: QueuedEdit): SyncResult<Unit>
 }

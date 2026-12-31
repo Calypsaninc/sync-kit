@@ -3,7 +3,8 @@ package com.calypsan.synckit.outbox
 import kotlinx.coroutines.flow.Flow
 
 /**
- * Where an [Outbox] keeps its edits. It only stores: every rule about them is the outbox's.
+ * Where an [Outbox] keeps its edits. It only stores: every rule about them is the outbox's. Times come in whole
+ * milliseconds.
  *
  * It has to live in the app's own database, so that an edit is saved and queued in one transaction. The `outbox-testing`
  * module holds the tests an implementation must pass.

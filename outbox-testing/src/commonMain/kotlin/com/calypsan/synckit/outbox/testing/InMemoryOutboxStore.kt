@@ -5,6 +5,7 @@ import com.calypsan.synckit.outbox.ItemRef
 import com.calypsan.synckit.outbox.OutboxStore
 import com.calypsan.synckit.outbox.QueuedEdit
 import com.calypsan.synckit.outbox.Repair
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -33,8 +34,11 @@ class InMemoryOutboxStore : OutboxStore {
     private val committed = MutableStateFlow(Contents())
     private var open = Contents()
 
+    // Coroutines started inside a transaction share it, and may run at the same time.
+    private val openContents = Mutex()
+
     override suspend fun <R> inTransaction(block: suspend () -> R): R {
-        if (currentCoroutineContext()[InTransaction]?.store === this) return block()
+        if (currentCoroutineContext()[InTransaction]?.store === this) return joined(block)
         return connection.withLock {
             open = committed.value
             val result = withContext(InTransaction(this)) { block() }
@@ -43,9 +47,21 @@ class InMemoryOutboxStore : OutboxStore {
         }
     }
 
-    private suspend fun write(change: (Contents) -> Contents) = inTransaction { open = change(open) }
+    /** Runs [block] inside the open transaction. If it throws, only what it wrote is undone. */
+    private suspend fun <R> joined(block: suspend () -> R): R {
+        val before = openContents.withLock { open }
+        var isDone = false
+        try {
+            return block().also { isDone = true }
+        } finally {
+            if (!isDone) withContext(NonCancellable) { openContents.withLock { open = before } }
+        }
+    }
 
-    private suspend fun <R> read(query: (Contents) -> R): R = inTransaction { query(open) }
+    private suspend fun write(change: (Contents) -> Contents) =
+        inTransaction { openContents.withLock { open = change(open) } }
+
+    private suspend fun <R> read(query: (Contents) -> R): R = inTransaction { openContents.withLock { query(open) } }
 
     override suspend fun add(edit: QueuedEdit) {
         write { contents ->

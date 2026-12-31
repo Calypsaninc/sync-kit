@@ -6,6 +6,9 @@ import com.calypsan.synckit.contract.SyncResult
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -53,6 +56,9 @@ class Outbox(
 
     private val owner = MutableStateFlow<String?>(null)
 
+    // One sign-in at a time, or the clean-up of an earlier one could remove what the next person has just made.
+    private val signIns = Mutex()
+
     // A new edit is reason to try its item's waiting one at once: it has to go first, and the person is right there.
     private val editedSinceLastWave = MutableStateFlow(emptySet<ItemRef>())
 
@@ -64,7 +70,8 @@ class Outbox(
     val newWork: StateFlow<Long>
         field = MutableStateFlow(0L)
 
-    /** Ticks when an item is owed a repair, or one it is owed no longer has to wait for an edit. A repair owed from before the app started counts from the first value. */
+    /** Ticks when an item is owed a repair, or one it is owed no longer has to wait for an edit. Signing in ticks it too, for
+     * repairs from before the app started. */
     val newRepairs: StateFlow<Long>
         field = MutableStateFlow(0L)
 
@@ -73,10 +80,13 @@ class Outbox(
      * and removes nothing, so signing out and in again as the same person loses no edit.
      */
     suspend fun signedInAs(person: String?) {
-        owner.value = person
-        if (person == null) return
-        store.deleteAllExcept(person)
+        signIns.withLock {
+            owner.value = person
+            if (person == null) return
+            store.deleteAllExcept(person)
+        }
         newWork.tick()
+        newRepairs.tick()
     }
 
     /**
@@ -115,7 +125,7 @@ class Outbox(
                     item = item,
                     kind = kind,
                     payload = payload,
-                    queuedAt = laterOf(clock.now(), justAfter),
+                    queuedAt = laterOf(now(), justAfter),
                 ),
             )
         }
@@ -193,7 +203,7 @@ class Outbox(
             forgetExpired(person)
             val interrupted = giveUpInterrupted(person)
             val justEdited = editedSinceLastWave.getAndUpdate { emptySet() }
-            val startedAt = clock.now()
+            val startedAt = now()
             val [later, now] =
                 store.edits(person, EditState.WAITING).distinctBy { it.item }.partition {
                     !ignoringWaits && it.item !in justEdited && retries.waitLeft(it, startedAt) > Duration.ZERO
@@ -201,10 +211,12 @@ class Outbox(
             val outcomes = now.mapNotNull { edit -> sendOne(person, edit.id)?.let { edit to it } }
             val failed = outcomes.filter { [_, outcome] -> outcome != Outcome.SENT }
             val sent = outcomes.filter { [_, outcome] -> outcome == Outcome.SENT }.map { [edit, _] -> edit.item }
-            if (store.repairs(person).any { it.item in sent }) newRepairs.tick()
             Wave(
                 sent = sent,
-                unanswered = failed.count { [_, outcome] -> outcome == Outcome.UNANSWERED },
+                unanswered =
+                    failed.count { [_, outcome] ->
+                        outcome == Outcome.UNREACHED || outcome == Outcome.UNANSWERED
+                    },
                 troubled = failed.count { [_, outcome] -> outcome == Outcome.TROUBLED },
                 givenUp = interrupted + failed.count { [_, outcome] -> outcome == Outcome.GIVEN_UP },
                 stillWaiting = store.edits(person, EditState.WAITING).size,
@@ -217,43 +229,62 @@ class Outbox(
         person: String,
         id: String,
     ): Outcome? {
-        // Asked again as its turn comes: the wave may have been busy for a while with the ones before it.
-        val edit = store.find(id)?.takeIf { it.state == EditState.WAITING && owner.value == person } ?: return null
-        // Noted before it leaves, or an app closed before the answer would not know it ever went.
-        if (!edit.isSafeToRepeat()) store.update(edit.copy(state = EditState.SENDING))
-        val failure =
-            try {
-                (sender.send(edit) as? SyncResult.Failure)?.failure
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                // Never a reason to lose the edit, or to hold up the others.
-                Thrown(e::class.simpleName ?: "Exception")
-            }
+        val edit = store.inTransaction { claim(person, id) } ?: return null
+        val isAheadOfItsWait = retries.waitLeft(edit, now()) > Duration.ZERO
+        val failure = failureOf(edit)
         // The answer is here, so it is kept even if the wave is being cancelled.
         return withContext(NonCancellable) {
             if (failure == null) {
                 store.delete(id)
+                if (store.repairs(person).any { it.item == edit.item }) newRepairs.tick()
                 return@withContext Outcome.SENT
             }
             val outcome =
                 store.inTransaction {
                     // Read once more: it may have been let go of or replaced while it was on its way.
-                    store.find(id)?.let { current -> record(current.copy(state = EditState.WAITING), failure) }
+                    store.find(id)?.let { current ->
+                        record(current.copy(state = EditState.WAITING), failure, isAheadOfItsWait)
+                    }
                 }
             if (outcome == Outcome.GIVEN_UP) newRepairs.tick()
             outcome
         }
     }
 
+    /** The edit called [id] if it is still there to send. Asked as its turn comes: the wave may have been busy for a while. */
+    private suspend fun claim(
+        person: String,
+        id: String,
+    ): QueuedEdit? {
+        val edit = store.find(id)?.takeIf { it.state == EditState.WAITING && owner.value == person } ?: return null
+        // Noted before it leaves, or an app closed before the answer would not know it ever went.
+        if (!edit.isSafeToRepeat()) store.update(edit.copy(state = EditState.SENDING))
+        return edit
+    }
+
+    /** Sends [edit] and returns what went wrong, or null when the server accepted it. */
+    private suspend fun failureOf(edit: QueuedEdit): SyncFailure? =
+        try {
+            (sender.send(edit) as? SyncResult.Failure)?.failure
+        } catch (e: TimeoutCancellationException) {
+            // The sender's own timeout, unless it is the wave that ran out of time.
+            currentCoroutineContext().ensureActive()
+            Thrown(e.name(), FailureMeaning.NO_ANSWER)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            // Never a reason to lose the edit, or to hold up the others.
+            Thrown(e.name(), FailureMeaning.SERVER_TROUBLE)
+        }
+
     /** Gives up the edits an earlier wave was sending when it was stopped, and returns how many there were. */
     private suspend fun giveUpInterrupted(person: String): Int {
-        val interrupted = store.edits(person, EditState.SENDING)
-        for (edit in interrupted) {
+        val interrupted =
             store.inTransaction {
-                val _ = giveUp(edit.copy(lastError = INTERRUPTED, lastTriedAt = clock.now(), mayHaveLanded = true))
+                store.edits(person, EditState.SENDING).onEach { edit ->
+                    val _ = giveUp(edit.copy(lastError = INTERRUPTED, lastTriedAt = now(), mayHaveLanded = true))
+                }
             }
-        }
         if (interrupted.isNotEmpty()) newRepairs.tick()
         return interrupted.size
     }
@@ -263,8 +294,9 @@ class Outbox(
     private suspend fun record(
         edit: QueuedEdit,
         failure: SyncFailure,
+        isAheadOfItsWait: Boolean,
     ): Outcome {
-        val now = clock.now()
+        val now = now()
         val noted =
             edit.copy(
                 lastError = failure.code,
@@ -272,12 +304,18 @@ class Outbox(
             )
         if (failure.meaning.mayHaveLanded && !edit.isSafeToRepeat()) return giveUp(noted.copy(lastTriedAt = now))
         return when (failure.meaning) {
-            FailureMeaning.NOT_DELIVERED, FailureMeaning.NO_ANSWER -> {
+            FailureMeaning.NOT_DELIVERED -> {
                 keep(noted, now)
+                Outcome.UNREACHED
+            }
+
+            FailureMeaning.NO_ANSWER -> {
+                keep(noted, now)
+                Outcome.UNANSWERED
             }
 
             FailureMeaning.SERVER_TROUBLE -> {
-                spendTry(noted, now)
+                if (isAheadOfItsWait) keepWaiting(noted) else spendTry(noted, now)
             }
 
             FailureMeaning.REFUSED, FailureMeaning.UNREADABLE_ANSWER -> {
@@ -289,20 +327,20 @@ class Outbox(
     private suspend fun keep(
         edit: QueuedEdit,
         now: Instant,
-    ): Outcome {
+    ) {
         // An edit already waiting because of earlier trouble goes on with that wait.
         store.update(if (edit.failures == 0) edit.copy(lastTriedAt = now) else edit)
-        return Outcome.UNANSWERED
+    }
+
+    private suspend fun keepWaiting(edit: QueuedEdit): Outcome {
+        store.update(edit)
+        return Outcome.TROUBLED
     }
 
     private suspend fun spendTry(
         edit: QueuedEdit,
         now: Instant,
     ): Outcome {
-        if (retries.waitLeft(edit, now) > Duration.ZERO) {
-            store.update(edit)
-            return Outcome.TROUBLED
-        }
         val spent = edit.copy(failures = edit.failures + 1, lastTriedAt = now)
         if (retries.isUsedUp(spent.failures)) return giveUp(spent)
         store.update(spent)
@@ -315,34 +353,38 @@ class Outbox(
         return Outcome.GIVEN_UP
     }
 
+    /** The time in whole milliseconds, which is what a database keeps. */
+    private fun now(): Instant = Instant.fromEpochMilliseconds(clock.now().toEpochMilliseconds())
+
     private suspend fun owe(edit: QueuedEdit) = store.saveRepair(Repair(edit.owner, edit.item, newId()))
 
     private suspend fun forgetExpired(person: String) {
-        val cutoff = clock.now() - KEEPS_GIVEN_UP_FOR
-        store.edits(person, EditState.GIVEN_UP).filter { (it.lastTriedAt ?: it.queuedAt) < cutoff }.forEach {
-            store.delete(it.id)
+        val cutoff = now() - KEEPS_GIVEN_UP_FOR
+        store.inTransaction {
+            val expired = store.edits(person, EditState.GIVEN_UP).filter { (it.lastTriedAt ?: it.queuedAt) < cutoff }
+            for (edit in expired) store.delete(edit.id)
         }
     }
 
-    /** How long until the first of [edits] that failed at some point is worth another try. */
+    /** How long until the first of [edits] is worth another try, leaving out those only a connection would help. */
     private suspend fun retryIn(edits: List<Pair<QueuedEdit, Outcome>>): Duration? {
-        val now = clock.now()
+        val now = now()
         return edits
             .mapNotNull { [edit, outcome] -> store.find(edit.id)?.let { it to outcome } }
-            .filter { [edit, _] -> edit.state == EditState.WAITING && edit.failures > 0 }
-            .minOfOrNull { [edit, outcome] ->
+            .filter { [edit, outcome] ->
+                edit.state == EditState.WAITING && (edit.failures > 0 || outcome == Outcome.UNANSWERED)
+            }.minOfOrNull { [edit, outcome] ->
                 val wait = retries.waitLeft(edit, now)
-                if (outcome == Outcome.UNANSWERED && wait == Duration.ZERO) RetrySchedule.AFTER_NO_ANSWER else wait
+                if (outcome != Outcome.TROUBLED && wait == Duration.ZERO) RetrySchedule.AFTER_NO_ANSWER else wait
             }
     }
 
-    private enum class Outcome { SENT, UNANSWERED, TROUBLED, GIVEN_UP }
+    private enum class Outcome { SENT, UNREACHED, UNANSWERED, TROUBLED, GIVEN_UP }
 
     private class Thrown(
         override val code: String,
-    ) : SyncFailure {
-        override val meaning = FailureMeaning.SERVER_TROUBLE
-    }
+        override val meaning: FailureMeaning,
+    ) : SyncFailure
 
     private companion object {
         val KEEPS_GIVEN_UP_FOR = 30.days
@@ -351,6 +393,8 @@ class Outbox(
         const val INTERRUPTED = "SEND_INTERRUPTED"
     }
 }
+
+private fun Exception.name(): String = this::class.simpleName ?: "Exception"
 
 private fun MutableStateFlow<Long>.tick() = update { it + 1 }
 

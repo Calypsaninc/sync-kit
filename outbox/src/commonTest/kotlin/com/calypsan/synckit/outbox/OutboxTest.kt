@@ -12,17 +12,22 @@ import io.kotest.matchers.shouldBe
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.yield
 import kotlinx.serialization.builtins.serializer
 import kotlinx.serialization.json.Json
 import kotlin.time.Clock
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.days
+import kotlin.time.Duration.Companion.microseconds
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Duration.Companion.seconds
@@ -105,6 +110,13 @@ class OutboxTest :
                 device.stored(id) shouldBe QueuedEdit(id, "ann", n1, EditKind.CREATE, "\"hello\"", device.now)
             }
 
+            test("its time is in whole milliseconds, so a database gives back what it was given") {
+                val device = device()
+                device.now += 700.microseconds
+                val id = device.edit("hello")
+                device.stored(id).queuedAt shouldBe Instant.fromEpochMilliseconds(1_000_000)
+            }
+
             test("if the change on the device fails, nothing is queued and nothing is announced") {
                 val device = device()
                 val before = device.outbox.newWork.value
@@ -114,9 +126,11 @@ class OutboxTest :
             }
 
             test("newWork ticks only once the edit can be found") {
-                val device = device()
+                val store = InterferingStore(InMemoryOutboxStore())
+                val device = Device(store).signIn()
                 val before = device.outbox.newWork.value
-                device.edit("hello") { device.outbox.newWork.value shouldBe before }
+                store.beforeCommit = { device.outbox.newWork.value shouldBe before }
+                device.edit("hello")
                 device.outbox.newWork.value shouldBe before + 1
             }
 
@@ -223,6 +237,45 @@ class OutboxTest :
                 device.sent shouldBe ["\"a\""]
             }
 
+            test("an edit let go of just as its turn comes is not sent") {
+                val store = InterferingStore(InMemoryOutboxStore())
+                val device = Device(store).signIn()
+                val id = device.edit("pay", kind = EditKind.CREATE, channel = payments)
+                val letGo = CompletableDeferred<Unit>()
+                store.afterFind = {
+                    device.outbox.dismiss(id)
+                    letGo.complete(Unit)
+                }
+                val _ = device.outbox.sendWave()
+                device.sent.isEmpty() shouldBe letGo.isCompleted
+            }
+
+            test("a slow sign-in doesn't remove what the next person has made since") {
+                val store = InterferingStore(InMemoryOutboxStore())
+                val device = Device(store)
+                val cleaningUp = CompletableDeferred<Unit>()
+                val mayGoOn = CompletableDeferred<Unit>()
+                store.beforeCleanUp = { owner ->
+                    if (owner == "ann") {
+                        cleaningUp.complete(Unit)
+                        mayGoOn.await()
+                    }
+                }
+                coroutineScope {
+                    launch { device.signIn() }
+                    cleaningUp.await()
+                    val bea =
+                        launch {
+                            device.outbox.signedInAs("bea")
+                            device.edit("bea's", person = "bea")
+                        }
+                    // Long enough for her edit to be saved, if nothing makes her wait.
+                    val _ = withTimeoutOrNull(50.milliseconds) { bea.join() }
+                    mayGoOn.complete(Unit)
+                }
+                store.edits("bea", EditState.WAITING).map { it.payload } shouldBe ["\"bea's\""]
+            }
+
             test("an edit let go of or replaced before its turn is not sent") {
                 val device = device()
                 device.edit("a", item = "a")
@@ -281,7 +334,8 @@ class OutboxTest :
                 val note = device.edit("note")
                 val payment = device.edit("pay", kind = EditKind.CREATE, channel = payments)
                 device.answer = { failing(FailureMeaning.NO_ANSWER) }
-                device.outbox.sendWave() shouldBe Wave(unanswered = 1, givenUp = 1, stillWaiting = 1)
+                device.outbox.sendWave() shouldBe
+                    Wave(unanswered = 1, givenUp = 1, stillWaiting = 1, retryIn = 1.minutes)
                 device.stored(note).state shouldBe EditState.WAITING
                 device.stored(payment).state shouldBe EditState.GIVEN_UP
                 for (id in [note, payment]) device.stored(id).mayHaveLanded shouldBe true
@@ -395,7 +449,68 @@ class OutboxTest :
             }
         }
 
+        context("a sender that runs out of time") {
+            test("counts as no answer, and the others still go") {
+                val device = device()
+                device.edit("slow", item = "a")
+                val payment = device.edit("slow", kind = EditKind.CREATE, channel = payments)
+                device.edit("good", item = "b")
+                device.answer = {
+                    if (it.payload == "\"slow\"") withTimeout(1.milliseconds) { awaitCancellation() } else accepted
+                }
+                device.outbox.sendWave() shouldBe
+                    Wave(
+                        sent = [ItemRef("notes", "b")],
+                        unanswered = 1,
+                        givenUp = 1,
+                        stillWaiting = 1,
+                        retryIn = 1.minutes,
+                    )
+                device.stored(payment).lastError shouldBe "TimeoutCancellationException"
+            }
+
+            test("is not blamed when it is the wave that ran out of time") {
+                val device = device()
+                val id = device.edit("hello")
+                val before = device.stored(id)
+                device.answer = { awaitCancellation() }
+                shouldThrow<TimeoutCancellationException> {
+                    withTimeout(20.milliseconds) { device.outbox.sendWave() }
+                }
+                device.stored(id) shouldBe before
+            }
+        }
+
         context("waiting to try again") {
+            test("a try made ahead of the wait costs nothing, even if the wait is over when the answer comes") {
+                val device = device()
+                val id = device.edit("hello")
+                device.haveTrouble(1)
+                device.now -= 1.seconds
+                device.answer = {
+                    device.now += 3.seconds
+                    failing(FailureMeaning.SERVER_TROUBLE)
+                }
+                val _ = device.outbox.sendWave(ignoringWaits = true)
+                device.stored(id).failures shouldBe 1
+            }
+
+            test("the time of a failed or interrupted try is in whole milliseconds") {
+                val device = device()
+                device.now += 700.microseconds
+                val note = device.edit("note")
+                val payment = device.edit("pay", kind = EditKind.CREATE, channel = payments)
+                device.answer = { edit ->
+                    if (edit.id == payment) throw CancellationException("stopped")
+                    failing(FailureMeaning.SERVER_TROUBLE)
+                }
+                shouldThrow<CancellationException> { device.outbox.sendWave() }
+                val _ = device.outbox.sendWave()
+                for (id in [note, payment]) {
+                    device.stored(id).lastTriedAt shouldBe Instant.fromEpochMilliseconds(1_000_000)
+                }
+            }
+
             test("a wave passes over an edit that is waiting and those behind it, but nothing else") {
                 val device = device()
                 device.edit("first")
@@ -505,6 +620,42 @@ class OutboxTest :
                 val before = device.outbox.newRepairs.value
                 val _ = device.outbox.sendWave()
                 device.outbox.newRepairs.value shouldBe before + 1
+            }
+
+            test("such a repair is announced even if the wave is stopped right after") {
+                val device = device()
+                device.outbox.dismiss(device.edit("one", item = "a"))
+                device.edit("two", item = "a")
+                device.edit("stopped", item = "b")
+                val before = device.outbox.newRepairs.value
+                device.answer = { if (it.item.id == "b") throw CancellationException("stopped") else accepted }
+                shouldThrow<CancellationException> { device.outbox.sendWave() }
+                device.outbox.newRepairs.value shouldBe before + 1
+            }
+
+            test("signing in announces the repairs of before") {
+                val device = Device()
+                val before = device.outbox.newRepairs.value
+                device.signIn()
+                device.outbox.newRepairs.value shouldBe before + 1
+            }
+
+            test("one sent again just as it would be forgotten is kept") {
+                val store = InterferingStore(InMemoryOutboxStore())
+                val device = Device(store).signIn()
+                val id = device.edit("hello")
+                device.answer = { failing(FailureMeaning.REFUSED) }
+                val _ = device.outbox.sendWave()
+                device.now += 31.days
+                device.answer = { failing(FailureMeaning.NOT_DELIVERED) }
+                val sentAgain = CompletableDeferred<Unit>()
+                store.afterReading =
+                    EditState.GIVEN_UP to {
+                        device.outbox.retry(id)
+                        sentAgain.complete(Unit)
+                    }
+                val _ = device.outbox.sendWave()
+                (store.find(id) != null) shouldBe sentAgain.isCompleted
             }
 
             test("the server's version may replace the item once no edit of it is waiting") {
