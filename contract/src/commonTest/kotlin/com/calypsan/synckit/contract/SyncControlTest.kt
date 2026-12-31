@@ -22,6 +22,15 @@ private val everyControl: List<Pair<SyncControl, String>> =
             """{"type":"SyncControl.UserDeleted","reason":"removed"}""",
     ]
 
+/** Written out here, so a name dropped from the kit's own list is noticed. */
+private val kitTypes: Set<String> =
+    [
+        "SyncControl.Heartbeat",
+        "SyncControl.CursorStale",
+        "SyncControl.AccessChanged",
+        "SyncControl.LibraryDataChanged",
+    ]
+
 private fun read(json: String): SyncControl = wireJson.decodeFromString(json)
 
 class SyncControlTest :
@@ -72,7 +81,8 @@ class SyncControlTest :
         }
 
         test("an app message can't take a name the kit uses, nor carry a second type") {
-            for (type in SyncControl.KIT_TYPES) {
+            SyncControl.KIT_TYPES shouldBe kitTypes
+            for (type in kitTypes) {
                 shouldThrow<IllegalArgumentException> { SyncControl.AppMessage(type) }
             }
             shouldThrow<IllegalArgumentException> {

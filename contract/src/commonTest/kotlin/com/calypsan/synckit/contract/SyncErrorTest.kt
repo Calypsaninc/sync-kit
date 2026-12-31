@@ -4,10 +4,26 @@ import io.kotest.core.spec.style.FunSpec
 import io.kotest.matchers.collections.shouldContainExactlyInAnyOrder
 import io.kotest.matchers.shouldBe
 
+private const val DETAILS = """"correlationId":"c1","debugInfo":"why""""
+
+/** Every error, with the details a server may add. */
 private val everyError: List<Pair<SyncError, String>> =
     [
-        SyncError.NotFound(domain = "notes", entityId = "n1", correlationId = "c1", debugInfo = "gone") to
-            """{"type":"SyncError.NotFound","domain":"notes","entityId":"n1","correlationId":"c1","debugInfo":"gone"}""",
+        SyncError.NotFound(domain = "notes", entityId = "n1", correlationId = "c1", debugInfo = "why") to
+            """{"type":"SyncError.NotFound","domain":"notes","entityId":"n1",$DETAILS}""",
+        SyncError.UnknownDomain(domain = "notes", correlationId = "c1", debugInfo = "why") to
+            """{"type":"SyncError.UnknownDomain","domain":"notes",$DETAILS}""",
+        SyncError.TooManyIds(requested = 300, maxIds = 200, correlationId = "c1", debugInfo = "why") to
+            """{"type":"SyncError.TooManyIds","requested":300,"maxIds":200,$DETAILS}""",
+        SyncError.UnsupportedMatch("notes", TargetedMatch("book_id"), correlationId = "c1", debugInfo = "why") to
+            """{"type":"SyncError.UnsupportedMatch","domain":"notes","match":"book_id",$DETAILS}""",
+    ]
+
+/** Every error again, without those details. */
+private val everyBareError: List<Pair<SyncError, String>> =
+    [
+        SyncError.NotFound(domain = "notes", entityId = "n1") to
+            """{"type":"SyncError.NotFound","domain":"notes","entityId":"n1"}""",
         SyncError.UnknownDomain(domain = "notes") to """{"type":"SyncError.UnknownDomain","domain":"notes"}""",
         SyncError.TooManyIds(requested = 300, maxIds = 200) to
             """{"type":"SyncError.TooManyIds","requested":300,"maxIds":200}""",
@@ -19,6 +35,13 @@ class SyncErrorTest :
     FunSpec({
         everyError.forEach { [error, json] ->
             test("${error.code} is written and read as it always was") {
+                wireJson.encodeToString(error) shouldBe json
+                wireJson.decodeFromString<SyncError>(json) shouldBe error
+            }
+        }
+
+        everyBareError.forEach { [error, json] ->
+            test("${error.code} is written and read without details too") {
                 wireJson.encodeToString(error) shouldBe json
                 wireJson.decodeFromString<SyncError>(json) shouldBe error
             }
