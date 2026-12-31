@@ -65,6 +65,11 @@ internal class Device(
         onDevice: suspend () -> Unit = {},
     ): String = outbox.edit(person, channel, item, text, kind, replacesQueued, needs, onDevice)
 
+    suspend fun delete(
+        item: String,
+        onDevice: suspend () -> Unit = {},
+    ): String? = outbox.delete("ann", notes, item, "delete $item", onDevice)
+
     /** Fails [times] waves in a row with server trouble, each one when it is due. */
     suspend fun haveTrouble(times: Int) {
         answer = { failing(FailureMeaning.SERVER_TROUBLE) }

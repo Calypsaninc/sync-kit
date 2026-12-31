@@ -1,0 +1,211 @@
+package com.calypsan.synckit.outbox
+
+import com.calypsan.synckit.contract.FailureMeaning
+import io.kotest.assertions.throwables.shouldThrow
+import io.kotest.core.spec.style.FunSpec
+import io.kotest.matchers.collections.shouldBeEmpty
+import io.kotest.matchers.nulls.shouldNotBeNull
+import io.kotest.matchers.shouldBe
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
+
+private val list = ItemRef("notes", "list")
+
+private suspend fun Device.createList() = edit("list", item = "list", kind = EditKind.CREATE)
+
+private suspend fun Device.addEntry() = edit("entry", item = "entry", kind = EditKind.CREATE, needs = [list])
+
+private suspend fun Device.sendAll() {
+    answer = { accepted }
+    repeat(5) { val _ = outbox.sendWave() }
+}
+
+private suspend fun Device.fail(meaning: FailureMeaning) {
+    answer = { failing(meaning) }
+    val _ = outbox.sendWave()
+    sent.clear()
+}
+
+/** Everything still stored, whatever its state. */
+private suspend fun Device.queued() = EditState.entries.flatMap { store.edits("ann", it) }.map { it.payload }
+
+/** Starts sending, runs [meanwhile] while the first edit is on its way, and then lets the server answer [meaning]. */
+private suspend fun Device.whileSending(
+    meaning: FailureMeaning?,
+    meanwhile: suspend () -> Unit,
+) {
+    val onItsWay = CompletableDeferred<Unit>()
+    val mayAnswer = CompletableDeferred<Unit>()
+    answer = {
+        onItsWay.complete(Unit)
+        mayAnswer.await()
+        if (meaning == null) accepted else failing(meaning)
+    }
+    coroutineScope {
+        launch { val _ = outbox.sendWave() }
+        onItsWay.await()
+        meanwhile()
+        mayAnswer.complete(Unit)
+    }
+}
+
+class DeleteAndTakeBackTest :
+    FunSpec({
+        context("deleting an item the server has") {
+            test("the delete is sent in place of what was queued about it, given-up edits included") {
+                val device = device()
+                device.edit("refused", item = "list")
+                device.fail(FailureMeaning.REFUSED)
+                device.edit("rename", item = "list")
+                device.edit("elsewhere", item = "other")
+                device.delete("list").shouldNotBeNull()
+                device.sendAll()
+                device.sent shouldBe ["\"elsewhere\"", "\"delete list\""]
+                device.queued().shouldBeEmpty()
+            }
+
+            test("if the change on the device fails, nothing is queued or removed") {
+                val device = device()
+                device.edit("rename", item = "list")
+                shouldThrow<IllegalStateException> { device.delete("list") { error("disk full") } }
+                device.queued() shouldBe ["\"rename\""]
+            }
+
+            test("deleting it twice sends one delete, and a refused delete can be made again") {
+                val device = device()
+                device.delete("list").shouldNotBeNull()
+                device.delete("list") shouldBe null
+                device.queued() shouldBe ["\"delete list\""]
+                device.fail(FailureMeaning.REFUSED)
+                device.delete("list").shouldNotBeNull()
+                device.sendAll()
+                device.sent shouldBe ["\"delete list\""]
+            }
+
+            test("a plain edit can't be a delete, which would leave the rest queued") {
+                val device = device()
+                shouldThrow<IllegalArgumentException> { device.edit("gone", kind = EditKind.DELETE) }
+            }
+        }
+
+        context("deleting an item made on this device") {
+            test("if its creation never left, the server hears nothing, and what waited for it is gone") {
+                val device = device()
+                device.createList()
+                device.edit("rename", item = "list")
+                device.addEntry()
+                device.delete("list") shouldBe null
+                device.queued().shouldBeEmpty()
+                device.outbox.repairs().map { it.item } shouldBe [ItemRef("notes", "entry")]
+            }
+
+            test("the same goes for a creation the server refused") {
+                val device = device()
+                device.createList()
+                device.addEntry()
+                device.fail(FailureMeaning.REFUSED)
+                device.delete("list") shouldBe null
+                device.queued().shouldBeEmpty()
+            }
+
+            test("if its creation may have landed, that is sent again first, and then the delete") {
+                val device = device()
+                device.createList()
+                device.addEntry()
+                device.fail(FailureMeaning.NO_ANSWER)
+                device.delete("list").shouldNotBeNull()
+                device.sendAll()
+                device.sent shouldBe ["\"list\"", "\"delete list\""]
+            }
+
+            test("if its creation was given up but may have landed, only the delete is sent") {
+                val device = device()
+                device.createList()
+                device.fail(FailureMeaning.UNREADABLE_ANSWER)
+                device.delete("list").shouldNotBeNull()
+                device.sendAll()
+                device.sent shouldBe ["\"delete list\""]
+            }
+
+            test("while its creation is on its way, the delete follows once that is accepted") {
+                val device = device()
+                device.createList()
+                device.whileSending(meaning = null) { device.delete("list").shouldNotBeNull() }
+                device.sendAll()
+                device.sent shouldBe ["\"list\"", "\"delete list\""]
+            }
+
+            test("while its creation is on its way and then refused, nobody hears of it again") {
+                val device = device()
+                device.createList()
+                device.whileSending(FailureMeaning.REFUSED) { device.delete("list").shouldNotBeNull() }
+                device.queued().shouldBeEmpty()
+            }
+
+            test("while its creation is on its way and the answer can't be read, the delete is still sent") {
+                val device = device()
+                device.createList()
+                device.whileSending(FailureMeaning.UNREADABLE_ANSWER) { device.delete("list").shouldNotBeNull() }
+                device.queued() shouldBe ["\"delete list\""]
+                device.sendAll()
+                device.sent shouldBe ["\"list\"", "\"delete list\""]
+            }
+
+            test("deleted, made again and deleted again leaves the first delete") {
+                val device = device()
+                device.delete("list").shouldNotBeNull()
+                device.createList()
+                device.delete("list") shouldBe null
+                device.queued() shouldBe ["\"delete list\""]
+            }
+        }
+
+        context("taking an edit back") {
+            test("one that never reached the server is gone, with what waited for it, and the device is put right") {
+                val device = device()
+                val listId = device.createList()
+                device.addEntry()
+                device.fail(FailureMeaning.NOT_DELIVERED)
+                val undone = CompletableDeferred<Unit>()
+                device.outbox.takeBack(listId) { undone.complete(Unit) } shouldBe TakeBack.TAKEN_BACK
+                undone.isCompleted shouldBe true
+                device.queued().shouldBeEmpty()
+                device.outbox
+                    .repairs()
+                    .map { it.item }
+                    .toSet() shouldBe setOf(list, ItemRef("notes", "entry"))
+            }
+
+            test("one the server refused can be taken back") {
+                val device = device()
+                val id = device.edit("hello")
+                device.fail(FailureMeaning.REFUSED)
+                device.outbox.takeBack(id) {} shouldBe TakeBack.TAKEN_BACK
+            }
+
+            test("one that may have landed stays, and the device is left alone") {
+                val device = device()
+                val id = device.edit("hello")
+                device.fail(FailureMeaning.NO_ANSWER)
+                device.outbox.takeBack(id) { error("must not run") } shouldBe TakeBack.MAY_HAVE_LANDED
+                device.queued() shouldBe ["\"hello\""]
+            }
+
+            test("one that is on its way stays too") {
+                val device = device()
+                val id = device.edit("hello")
+                device.whileSending(meaning = null) {
+                    device.outbox.takeBack(id) { error("must not run") } shouldBe TakeBack.MAY_HAVE_LANDED
+                }
+                device.outbox.takeBack(id) { error("must not run") } shouldBe TakeBack.NOT_QUEUED
+            }
+
+            test("if putting the device right fails, the edit stays") {
+                val device = device()
+                val id = device.edit("hello")
+                shouldThrow<IllegalStateException> { device.outbox.takeBack(id) { error("disk full") } }
+                device.queued() shouldBe ["\"hello\""]
+            }
+        }
+    })

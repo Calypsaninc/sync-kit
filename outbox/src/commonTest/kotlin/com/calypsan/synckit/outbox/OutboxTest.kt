@@ -252,13 +252,21 @@ class OutboxTest :
                 device.store.editsOf("ann", n1).map { it.payload } shouldBe ["\"new\""]
             }
 
-            test("a cancelled wave is cancelled, and its edit stays as it was") {
+            test("a cancelled wave is cancelled, and its edit is sent again in the next one") {
                 val device = device()
                 val id = device.edit("hello")
-                val before = device.stored(id)
                 device.answer = { throw CancellationException("stopped") }
                 shouldThrow<CancellationException> { device.outbox.sendWave() }
-                device.stored(id) shouldBe before
+                device.outbox.isWaiting(n1) shouldBe true
+                device.outbox
+                    .waiting()
+                    .first()
+                    .map { it.id } shouldBe [id]
+                device.answer = { failing(FailureMeaning.NOT_DELIVERED) }
+                val _ = device.outbox.sendWave()
+                device.stored(id).mayHaveLanded shouldBe true
+                device.answer = { accepted }
+                device.outbox.sendWave().sent shouldBe [n1]
             }
         }
 
@@ -417,12 +425,11 @@ class OutboxTest :
             test("is not blamed when it is the wave that ran out of time") {
                 val device = device()
                 val id = device.edit("hello")
-                val before = device.stored(id)
                 device.answer = { awaitCancellation() }
                 shouldThrow<TimeoutCancellationException> {
                     withTimeout(20.milliseconds) { device.outbox.sendWave() }
                 }
-                device.stored(id) shouldBe before
+                device.stored(id).lastError shouldBe null
             }
         }
 
