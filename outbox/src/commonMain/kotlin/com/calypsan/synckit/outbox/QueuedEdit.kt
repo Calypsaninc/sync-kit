@@ -63,7 +63,7 @@ data class QueuedEdit(
     val mayHaveLanded: Boolean = false,
     /**
      * The ids of the queued edits that create what this one is about: its own item, and those it needs. It is sent once
-     * they are all accepted.
+     * they are all accepted. They were all made before it, so no two edits ever wait for each other.
      */
     val waitsFor: List<String> = [],
 )

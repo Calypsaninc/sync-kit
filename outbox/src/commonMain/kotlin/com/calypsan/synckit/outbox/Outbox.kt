@@ -96,6 +96,7 @@ class Outbox(
      *
      * With [replacesQueued], [edit] takes the place of those of the same kind already queued for the item, given-up ones
      * included. Only for an edit that holds the item's whole state, where an earlier one has nothing left to say.
+     * A creation can't be replaced, because other edits may wait for it: change the item with an update after it.
      *
      * [needs] names the items the server must have first, such as the list a new entry belongs to. Those whose
      * [EditKind.CREATE] is still queued are waited for; the others are taken to be there already. An edit always waits
@@ -116,18 +117,16 @@ class Outbox(
     ): String {
         require(channels[channel.name] === channel) { "'${channel.name}' is not one of this outbox's channels" }
         require(kind in channel.kinds) { "'${channel.name}' does not take $kind edits" }
+        require(!replacesQueued || kind != EditKind.CREATE) { "A queued creation can't be replaced" }
         val item = ItemRef(channel.name, itemId)
         val id = newId()
         val payload = json.encodeToString(channel.serializer, edit)
         store.inTransaction {
             onDevice()
             val earlier = store.editsOf(person, item)
-            val replaced = if (replacesQueued) earlier.replacedBy(kind) else []
-            val creations = (needs + item).distinct().flatMap { creationsOf(person, it) } - replaced
+            if (replacesQueued) earlier.filter { it.kind == kind }.forEach { store.delete(it.id) }
+            val creations = (needs + item).distinct().flatMap { creationsOf(person, it) }
             val justAfter = earlier.lastOrNull()?.let { it.queuedAt + 1.milliseconds }
-            // A new creation goes where the old one was, ahead of the edits that wait for it.
-            val place = if (kind == EditKind.CREATE) replaced.firstOrNull()?.queuedAt else null
-            for (old in replaced) store.delete(old.id)
             store.add(
                 QueuedEdit(
                     id = id,
@@ -135,12 +134,11 @@ class Outbox(
                     item = item,
                     kind = kind,
                     payload = payload,
-                    queuedAt = place ?: laterOf(now(), justAfter),
+                    queuedAt = laterOf(now(), justAfter),
                     state = if (creations.any { it.isStuck() }) EditState.SET_ASIDE else EditState.WAITING,
                     waitsFor = creations.map { it.id },
                 ),
             )
-            if (kind == EditKind.CREATE && replaced.isNotEmpty()) takeOver(person, replaced.map { it.id }, id)
         }
         editedSinceLastWave.update { it + item + needs }
         newWork.tick()
@@ -404,19 +402,6 @@ class Outbox(
         }
     }
 
-    /** Lets what waited for the [replaced] creations of an item wait for the new one, [id]. */
-    private suspend fun takeOver(
-        person: String,
-        replaced: List<String>,
-        id: String,
-    ) {
-        for (edit in unsent(person).filter { edit -> edit.waitsFor.any { it in replaced } }) {
-            store.update(edit.copy(waitsFor = edit.waitsFor - replaced.toSet() + id))
-        }
-        require(unsent(person).dependingOn(setOf(id)).none { it.id == id }) { "Two items can't need each other" }
-        sortDependents(person)
-    }
-
     /** The time in whole milliseconds, which is what a database keeps. */
     private fun now(): Instant = Instant.fromEpochMilliseconds(clock.now().toEpochMilliseconds())
 
@@ -473,13 +458,6 @@ class Outbox(
 
 /** Whether it is still to be sent, now or once what it waits for is there. */
 private fun QueuedEdit.isUnsent(): Boolean = state == EditState.WAITING || state == EditState.SET_ASIDE
-
-/**
- * Those of an item's edits that a new one of [kind] takes the place of. A creation from before a delete stays: the new one
- * comes after both.
- */
-private fun List<QueuedEdit>.replacedBy(kind: EditKind): List<QueuedEdit> =
-    (if (kind == EditKind.CREATE) takeLastWhile { it.kind != EditKind.DELETE } else this).filter { it.kind == kind }
 
 /** Whether it can't be sent as things stand. */
 private fun QueuedEdit.isStuck(): Boolean = state == EditState.GIVEN_UP || state == EditState.SET_ASIDE

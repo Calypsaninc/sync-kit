@@ -182,59 +182,25 @@ class DependentEditsTest :
             }
         }
 
-        context("replacing a queued creation") {
-            test("what waited for the old one waits for the new one") {
-                val device = device()
-                device.createList()
-                val entryId = device.createEntry()
-                val new = device.edit("list 2", item = "list", kind = EditKind.CREATE, replacesQueued = true)
-                device.stored(entryId).waitsFor shouldBe [new]
-            }
-
-            test("the new one goes first, ahead of edits made before it") {
-                val device = device()
-                device.createList()
-                device.edit("rename", item = "list")
-                device.createEntry()
-                device.now += 1.seconds
-                device.edit("list 2", item = "list", kind = EditKind.CREATE, replacesQueued = true)
-                repeat(4) { val _ = device.outbox.sendWave() }
-                device.sent.first() shouldBe "\"list 2\""
-                device.sent shouldContainExactlyInAnyOrder ["\"list 2\"", "\"rename\"", "\"entry\""]
-            }
-
-            test("one from before a delete stays, so the item is there in the end") {
-                val device = device()
-                device.createList()
-                device.edit("gone", item = "list", kind = EditKind.DELETE)
-                device.edit("list 2", item = "list", kind = EditKind.CREATE, replacesQueued = true)
-                repeat(4) { val _ = device.outbox.sendWave() }
-                device.sent shouldBe ["\"list\"", "\"gone\"", "\"list 2\""]
-            }
-
-            test("replacing a given-up one brings back what was set aside with it") {
-                val device = device()
-                device.createList()
-                val entryId = device.createEntry()
-                device.refuse("list")
-                device.edit("list 2", item = "list", kind = EditKind.CREATE, replacesQueued = true)
-                device.stored(entryId).state shouldBe EditState.WAITING
-            }
-
-            test("two items that would need each other are refused, and nothing changes") {
+        context("changing something whose creation is still queued") {
+            test("the creation can't be replaced, and nothing changes") {
                 val device = device()
                 val listId = device.createList()
-                device.createEntry()
                 shouldThrow<IllegalArgumentException> {
-                    device.edit(
-                        "list 2",
-                        item = "list",
-                        kind = EditKind.CREATE,
-                        replacesQueued = true,
-                        needs = [entry],
-                    )
+                    device.edit("list 2", item = "list", kind = EditKind.CREATE, replacesQueued = true)
                 }
-                device.stored(listId).payload shouldBe "\"list\""
+                device.idsIn(EditState.WAITING) shouldBe [listId]
+            }
+
+            test("the last of the updates that replace each other is what the server ends up with") {
+                val device = device()
+                device.createList()
+                device.edit("older", item = "list", replacesQueued = true)
+                device.createEntry()
+                device.edit("latest", item = "list", replacesQueued = true)
+                repeat(4) { val _ = device.outbox.sendWave() }
+                device.sent.filter { it != "\"entry\"" } shouldBe ["\"list\"", "\"latest\""]
+                device.sent.size shouldBe 3
             }
         }
     })
