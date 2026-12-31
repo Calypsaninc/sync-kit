@@ -50,6 +50,11 @@ internal class RecordingStore(
         store.delete(editId)
     }
 
+    override suspend fun saveRepair(repair: Repair) {
+        note("repair ${repair.item.id}")
+        store.saveRepair(repair)
+    }
+
     override suspend fun edits(
         owner: String,
         state: EditState,

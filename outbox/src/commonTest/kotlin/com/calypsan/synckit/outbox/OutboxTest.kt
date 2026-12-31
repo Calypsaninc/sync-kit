@@ -638,6 +638,14 @@ class OutboxTest :
                 device.outbox.newRepairs.value shouldBe before + 1
             }
 
+            test("an accepted edit is removed and its repair stored in one transaction, so neither is lost") {
+                val store = RecordingStore(InMemoryOutboxStore())
+                val device = Device(store).signIn()
+                val id = device.edit("hello", item = "a")
+                val _ = device.outbox.sendWave()
+                store.wereTogether("delete $id", "repair a") shouldBe true
+            }
+
             test("signing in announces the repairs of before") {
                 val device = Device()
                 val before = device.outbox.newRepairs.value

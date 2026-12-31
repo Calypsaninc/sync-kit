@@ -3,6 +3,8 @@ kotlin = "2.5.0"
 kotlinx-coroutines = "1.11.0"
 kotlinx-serialization = "1.13.0"
 kotlincrypto-hash = "0.8.0"
+room = "3.0.3"
+sqlite = "2.7.1"
 ksp = "2.3.16" # versions independently of Kotlin since KSP 2.3.0
 kotest = "6.3.0" # wired via the io.kotest Gradle plugin, applied AFTER ksp
 konsist = "0.18.1"
@@ -12,6 +14,9 @@ kctfork = "0.16.0" # embeds a Kotlin compiler: moves with Kotlin
 jdk = "25" # builds and tests; the published bytecode is Java 17 (see synckit.kmp.library)
 
 [libraries]
+androidx-room-compiler = { module = "androidx.room3:room3-compiler", version.ref = "room" }
+androidx-room-runtime = { module = "androidx.room3:room3-runtime", version.ref = "room" }
+androidx-sqlite-bundled = { module = "androidx.sqlite:sqlite-bundled", version.ref = "sqlite" }
 kotlinx-coroutines-core = { module = "org.jetbrains.kotlinx:kotlinx-coroutines-core", version.ref = "kotlinx-coroutines" }
 kotlinx-serialization-json = { module = "org.jetbrains.kotlinx:kotlinx-serialization-json", version.ref = "kotlinx-serialization" }
 kotlincrypto-sha2 = { module = "org.kotlincrypto.hash:sha2", version.ref = "kotlincrypto-hash" }

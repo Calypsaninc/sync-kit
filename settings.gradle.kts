@@ -17,6 +17,9 @@ apply(from = "gradle/security-floors.settings.gradle.kts")
 
 dependencyResolutionManagement {
     repositories {
+        google {
+            content { includeGroupByRegex("androidx\\..*") }
+        }
         mavenCentral()
     }
 }
@@ -25,4 +28,6 @@ includeBuild("tools/build-logic")
 
 include(":contract")
 include(":outbox")
+include(":outbox-room")
+include(":outbox-room-sample")
 include(":outbox-testing")

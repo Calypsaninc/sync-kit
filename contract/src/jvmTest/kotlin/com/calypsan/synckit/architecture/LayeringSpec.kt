@@ -28,10 +28,11 @@ private fun List<String>.startingWithAny(prefixes: List<String>): List<String> =
 class LayeringSpec :
     FunSpec({
         test("only a storage module imports a platform, database, network or UI package") {
-            scope("shared production code", atLeast = 10) { it.sourceSet == "commonMain" }
-                .flatMap { file ->
-                    file.imports.startingWithAny(NOT_FOR_SHARED_CODE + JVM_ONLY).map { "${file.path}: $it" }
-                }.shouldBe([])
+            scope("shared production code", atLeast = 10) {
+                it.sourceSet == "commonMain" && !it.path.startsWith("outbox-room")
+            }.flatMap { file ->
+                file.imports.startingWithAny(NOT_FOR_SHARED_CODE + JVM_ONLY).map { "${file.path}: $it" }
+            }.shouldBe([])
         }
 
         test("shared code imports nothing that exists only on the JVM") {
