@@ -1,13 +1,10 @@
 package com.calypsan.synckit.outbox
 
 import com.calypsan.synckit.contract.FailureMeaning
-import com.calypsan.synckit.contract.SyncFailure
-import com.calypsan.synckit.contract.SyncResult
 import com.calypsan.synckit.outbox.testing.InMemoryOutboxStore
 import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.core.spec.style.FunSpec
 import io.kotest.matchers.collections.shouldContainExactly
-import io.kotest.matchers.nulls.shouldNotBeNull
 import io.kotest.matchers.shouldBe
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -32,72 +29,6 @@ import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Duration.Companion.seconds
 import kotlin.time.Instant
-
-private data class Failed(
-    override val meaning: FailureMeaning,
-) : SyncFailure {
-    override val code: String get() = meaning.name
-}
-
-private fun failing(meaning: FailureMeaning) = SyncResult.Failure(Failed(meaning))
-
-private val accepted = SyncResult.Success(Unit)
-
-private val notes = OutboxChannel("notes", String.serializer(), EditKind.entries.toSet(), isSafeToRepeat = true)
-private val payments =
-    OutboxChannel("payments", String.serializer(), setOf(EditKind.CREATE), isSafeToRepeat = false)
-
-/** An outbox with Ann signed in, a clock that only moves when told, and a server that says what [answer] says. */
-private class Device(
-    val store: OutboxStore = InMemoryOutboxStore(),
-) {
-    var now = Instant.fromEpochMilliseconds(1_000_000)
-    var answer: suspend (QueuedEdit) -> SyncResult<Unit> = { accepted }
-    val sent = mutableListOf<String>()
-    private var ids = 0
-
-    private val clock =
-        object : Clock {
-            override fun now(): Instant = this@Device.now
-        }
-
-    val outbox =
-        Outbox(
-            store = store,
-            channels = [notes, payments],
-            sender = { edit ->
-                sent += edit.payload
-                answer(edit)
-            },
-            json = Json,
-            clock = clock,
-            newId = { "id${++ids}" },
-        )
-
-    suspend fun signIn() = apply { outbox.signedInAs("ann") }
-
-    suspend fun edit(
-        text: String,
-        item: String = "n1",
-        person: String = "ann",
-        kind: EditKind = EditKind.UPDATE,
-        channel: OutboxChannel<String> = notes,
-        replacesQueued: Boolean = false,
-        onDevice: suspend () -> Unit = {},
-    ): String = outbox.edit(person, channel, item, text, kind, replacesQueued, onDevice)
-
-    /** Fails [times] waves in a row with server trouble, each one when it is due. */
-    suspend fun haveTrouble(times: Int) {
-        answer = { failing(FailureMeaning.SERVER_TROUBLE) }
-        repeat(times) {
-            now += outbox.sendWave().retryIn ?: Duration.ZERO
-        }
-    }
-
-    suspend fun stored(id: String): QueuedEdit = store.find(id).shouldNotBeNull()
-}
-
-private suspend fun device() = Device().signIn()
 
 private val n1 = ItemRef("notes", "n1")
 

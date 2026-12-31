@@ -109,7 +109,7 @@ class RoomOutboxStoreTest :
                         "`id` TEXT NOT NULL, `owner` TEXT NOT NULL, `channel` TEXT NOT NULL, `itemId` TEXT NOT NULL, " +
                         "`kind` TEXT NOT NULL, `payload` TEXT NOT NULL, `queuedAt` INTEGER NOT NULL, " +
                         "`state` TEXT NOT NULL, `failures` INTEGER NOT NULL, `lastTriedAt` INTEGER, " +
-                        "`lastError` TEXT, `mayHaveLanded` INTEGER NOT NULL, PRIMARY KEY(`id`))",
+                        "`lastError` TEXT, `mayHaveLanded` INTEGER NOT NULL, `waitsFor` TEXT NOT NULL, PRIMARY KEY(`id`))",
                     "CREATE INDEX `index_outbox_edit_owner_channel_itemId` " +
                         "ON `outbox_edit` (`owner`, `channel`, `itemId`)",
                     "CREATE INDEX `index_outbox_edit_owner_state_queuedAt` " +

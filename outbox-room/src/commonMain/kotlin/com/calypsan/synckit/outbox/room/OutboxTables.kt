@@ -27,6 +27,8 @@ data class QueuedEditRow(
     val lastTriedAt: Long?,
     val lastError: String?,
     val mayHaveLanded: Boolean,
+    /** A JSON list of ids. */
+    val waitsFor: String,
 )
 
 /** One repair owed, as stored. An item has at most one. */

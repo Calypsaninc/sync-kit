@@ -31,6 +31,7 @@ import kotlin.time.Instant
  *
  * - An edit is saved together with the change it makes on the device, so neither exists without the other.
  * - Edits of one item are sent in the order they were made, one at a time. Different items don't wait for each other.
+ * - An edit that needs another item waits until the server has that item, and is set aside if creating it is given up.
  * - Being offline costs an edit nothing. Only an answer from the server uses up a try: see [FailureMeaning].
  * - An edit that must not be sent twice is never sent again by itself once it may have reached the server.
  * - An edit that is given up stays until the person sends it again or lets it go, or 30 days pass.
@@ -96,6 +97,10 @@ class Outbox(
      * With [replacesQueued], [edit] takes the place of those of the same kind already queued for the item, given-up ones
      * included. Only for an edit that holds the item's whole state, where an earlier one has nothing left to say.
      *
+     * [needs] names the items the server must have first, such as the list a new entry belongs to. Those whose
+     * [EditKind.CREATE] is still queued are waited for; the others are taken to be there already. An edit always waits
+     * for the creation of its own item.
+     *
      * Don't call it inside a transaction of your own: [newWork] would tick before that commits, and the wave it starts
      * would not find the edit.
      */
@@ -106,6 +111,7 @@ class Outbox(
         edit: T,
         kind: EditKind,
         replacesQueued: Boolean = false,
+        needs: List<ItemRef> = [],
         onDevice: suspend () -> Unit,
     ): String {
         require(channels[channel.name] === channel) { "'${channel.name}' is not one of this outbox's channels" }
@@ -116,8 +122,10 @@ class Outbox(
         store.inTransaction {
             onDevice()
             val earlier = store.editsOf(person, item)
-            if (replacesQueued) earlier.filter { it.kind == kind }.forEach { store.delete(it.id) }
+            val replaced = if (replacesQueued) earlier.filter { it.kind == kind } else []
+            val creations = (needs + item).distinct().flatMap { creationsOf(person, it) } - replaced
             val justAfter = earlier.lastOrNull()?.let { it.queuedAt + 1.milliseconds }
+            for (old in replaced) store.delete(old.id)
             store.add(
                 QueuedEdit(
                     id = id,
@@ -126,10 +134,13 @@ class Outbox(
                     kind = kind,
                     payload = payload,
                     queuedAt = laterOf(now(), justAfter),
+                    state = if (creations.any { it.isStuck() }) EditState.SET_ASIDE else EditState.WAITING,
+                    waitsFor = creations.map { it.id },
                 ),
             )
+            if (kind == EditKind.CREATE && replaced.isNotEmpty()) takeOver(person, replaced.map { it.id }, id)
         }
-        editedSinceLastWave.update { it + item }
+        editedSinceLastWave.update { it + item + needs }
         newWork.tick()
         return id
     }
@@ -140,7 +151,7 @@ class Outbox(
      */
     suspend fun isWaiting(item: ItemRef): Boolean {
         val person = owner.value ?: return false
-        return store.editsOf(person, item).any { it.state != EditState.GIVEN_UP }
+        return store.editsOf(person, item).any { !it.isStuck() }
     }
 
     /** The edits still to be sent, oldest first. */
@@ -149,28 +160,37 @@ class Outbox(
     /** The edits given up, oldest first. */
     fun givenUp(): Flow<List<QueuedEdit>> = watch(EditState.GIVEN_UP)
 
+    /** The edits set aside with a given-up one, oldest first. What happens to that one happens to them. */
+    fun setAside(): Flow<List<QueuedEdit>> = watch(EditState.SET_ASIDE)
+
     @OptIn(ExperimentalCoroutinesApi::class)
     private fun watch(state: EditState): Flow<List<QueuedEdit>> =
         owner.flatMapLatest { person -> if (person == null) flowOf([]) else store.watch(person, state) }
 
-    /** Sends a given-up edit again, with all its tries back. */
+    /** Sends a given-up edit again, with all its tries back, and then what was set aside with it. */
     suspend fun retry(editId: String) {
         store.inTransaction {
             val edit = store.find(editId)
             if (edit?.state == EditState.GIVEN_UP) {
                 store.update(edit.copy(state = EditState.WAITING, failures = 0, lastError = null))
+                sortDependents(edit.owner)
             }
         }
         newWork.tick()
     }
 
-    /** Lets an edit go for good. Its item is owed a repair, because the device still shows the edit. */
+    /**
+     * Lets an edit go for good, and with it every edit that waits for it. Their items are owed a repair, because the
+     * device still shows the edits.
+     */
     suspend fun dismiss(editId: String) {
         store.inTransaction {
             val edit = store.find(editId)
             if (edit != null) {
-                store.delete(editId)
-                owe(edit)
+                for (gone in unsent(edit.owner).dependingOn(setOf(editId)) + edit) {
+                    store.delete(gone.id)
+                    owe(gone)
+                }
             }
         }
         newRepairs.tick()
@@ -262,6 +282,8 @@ class Outbox(
         val edit = store.find(id)?.takeIf { it.state == EditState.WAITING && owner.value == person } ?: return null
         // An older one the person has just sent again goes first, in the next wave.
         if (store.editsOf(person, edit.item).first { it.state == EditState.WAITING }.id != id) return null
+        // What it waits for is gone from the queue once the server has it.
+        if (edit.waitsFor.any { store.find(it) != null }) return null
         // Noted before it leaves, or an app closed before the answer would not know it ever went.
         if (!edit.isSafeToRepeat()) store.update(edit.copy(state = EditState.SENDING))
         return edit
@@ -355,7 +377,44 @@ class Outbox(
     private suspend fun giveUp(edit: QueuedEdit): Outcome {
         store.update(edit.copy(state = EditState.GIVEN_UP))
         owe(edit)
+        if (edit.kind == EditKind.CREATE) sortDependents(edit.owner)
         return Outcome.GIVEN_UP
+    }
+
+    /** The queued edits by which [person] creates [item]. */
+    private suspend fun creationsOf(
+        person: String,
+        item: ItemRef,
+    ): List<QueuedEdit> = store.editsOf(person, item).filter { it.kind == EditKind.CREATE }
+
+    /** What [person] has made and still wants sent, set aside or not. */
+    private suspend fun unsent(person: String): List<QueuedEdit> =
+        store.edits(person, EditState.WAITING) + store.edits(person, EditState.SET_ASIDE)
+
+    /** Sets aside what waits for a given-up edit, and lets the rest wait again. */
+    private suspend fun sortDependents(person: String) {
+        val unsent = unsent(person)
+        val givenUp = store.edits(person, EditState.GIVEN_UP).map { it.id }.toSet()
+        val stuck = unsent.dependingOn(givenUp).map { it.id }.toSet()
+        for (edit in unsent) {
+            val state = if (edit.id in stuck) EditState.SET_ASIDE else EditState.WAITING
+            if (state == edit.state) continue
+            store.update(edit.copy(state = state))
+            if (state == EditState.SET_ASIDE) owe(edit)
+        }
+    }
+
+    /** Lets what waited for the [replaced] creations of an item wait for the new one, [id]. */
+    private suspend fun takeOver(
+        person: String,
+        replaced: List<String>,
+        id: String,
+    ) {
+        for (edit in unsent(person).filter { edit -> edit.waitsFor.any { it in replaced } }) {
+            store.update(edit.copy(waitsFor = edit.waitsFor - replaced.toSet() + id))
+        }
+        require(unsent(person).dependingOn(setOf(id)).none { it.id == id }) { "Two items can't need each other" }
+        sortDependents(person)
     }
 
     /** The time in whole milliseconds, which is what a database keeps. */
@@ -366,8 +425,14 @@ class Outbox(
     private suspend fun forgetExpired(person: String) {
         val cutoff = now() - KEEPS_GIVEN_UP_FOR
         store.inTransaction {
-            val expired = store.edits(person, EditState.GIVEN_UP).filter { (it.lastTriedAt ?: it.queuedAt) < cutoff }
-            for (edit in expired) store.delete(edit.id)
+            val unsent = unsent(person)
+            for (edit in store.edits(person, EditState.GIVEN_UP)) {
+                if ((edit.lastTriedAt ?: edit.queuedAt) >= cutoff) continue
+                val dependents = unsent.dependingOn(setOf(edit.id))
+                // Something recent may still be saved by sending this one again.
+                if (dependents.any { it.queuedAt >= cutoff }) continue
+                for (gone in dependents + edit) store.delete(gone.id)
+            }
         }
     }
 
@@ -396,6 +461,19 @@ class Outbox(
 
         /** The code of an edit whose sending was cut short. */
         const val INTERRUPTED = "SEND_INTERRUPTED"
+    }
+}
+
+/** Whether it can't be sent as things stand. */
+private fun QueuedEdit.isStuck(): Boolean = state == EditState.GIVEN_UP || state == EditState.SET_ASIDE
+
+/** Those of these edits that wait for one of [ids], directly or through another. */
+private fun List<QueuedEdit>.dependingOn(ids: Set<String>): List<QueuedEdit> {
+    var found = emptySet<String>()
+    while (true) {
+        val more = filter { edit -> edit.waitsFor.any { it in ids || it in found } }
+        if (more.size == found.size) return more
+        found = more.map { it.id }.toSet()
     }
 }
 

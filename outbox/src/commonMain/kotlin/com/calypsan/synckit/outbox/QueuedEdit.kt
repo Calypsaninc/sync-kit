@@ -31,6 +31,12 @@ enum class EditState(
      */
     SENDING("sending"),
 
+    /**
+     * It can't be sent, because it waits for an item whose creation was given up. It waits again once that is sent again,
+     * and goes if that is let go of.
+     */
+    SET_ASIDE("set_aside"),
+
     /** It is no longer sent. It is kept so the person can be told, and can send it again or let it go. */
     GIVEN_UP("given_up"),
 }
@@ -55,6 +61,11 @@ data class QueuedEdit(
     val lastError: String? = null,
     /** Whether a try may have reached the server although no answer said so. Once true it stays true. */
     val mayHaveLanded: Boolean = false,
+    /**
+     * The ids of the queued edits that create what this one is about: its own item, and those it needs. It is sent once
+     * they are all accepted.
+     */
+    val waitsFor: List<String> = [],
 )
 
 /**

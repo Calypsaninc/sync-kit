@@ -83,6 +83,7 @@ private fun FunSpec.editTests(newStore: suspend () -> OutboxStore) {
                 lastTriedAt = Instant.fromEpochMilliseconds(5_678),
                 lastError = "SERVER_ERROR",
                 mayHaveLanded = true,
+                waitsFor = ["e0", "with \"quotes\", and commas"],
             )
         val store = newStore()
         store.add(full)
