@@ -1,0 +1,32 @@
+[versions]
+kotlin = "2.5.0"
+kotlinx-serialization = "1.13.0"
+kotlincrypto-hash = "0.8.0"
+ksp = "2.3.16" # versions independently of Kotlin since KSP 2.3.0
+kotest = "6.3.0" # wired via the io.kotest Gradle plugin, applied AFTER ksp
+konsist = "0.18.1"
+detekt = "2.0.0-alpha.8"
+ktlint = "2.0.0" # run directly by the root ktlintCheck / ktlintFormat tasks
+kctfork = "0.16.0" # embeds a Kotlin compiler: moves with Kotlin
+jdk = "25" # builds and tests; the published bytecode is Java 17 (see synckit.kmp.library)
+
+[libraries]
+kotlinx-serialization-json = { module = "org.jetbrains.kotlinx:kotlinx-serialization-json", version.ref = "kotlinx-serialization" }
+kotlincrypto-sha2 = { module = "org.kotlincrypto.hash:sha2", version.ref = "kotlincrypto-hash" }
+kotest-framework-engine = { module = "io.kotest:kotest-framework-engine", version.ref = "kotest" }
+kotest-assertions-core = { module = "io.kotest:kotest-assertions-core", version.ref = "kotest" }
+kotest-runner-junit5 = { module = "io.kotest:kotest-runner-junit5", version.ref = "kotest" }
+kctfork-core = { module = "dev.zacsweers.kctfork:core", version.ref = "kctfork" }
+ktlint-cli = { module = "io.github.ktlint.core:ktlint-cli", version.ref = "ktlint" }
+konsist = { module = "com.lemonappdev:konsist", version.ref = "konsist" }
+
+# Gradle plugins on the build-logic classpath (applied by id from the convention scripts).
+kotlin-gradlePlugin = { module = "org.jetbrains.kotlin:kotlin-gradle-plugin", version.ref = "kotlin" }
+kotlin-serialization-gradlePlugin = { module = "org.jetbrains.kotlin:kotlin-serialization", version.ref = "kotlin" }
+detekt-gradlePlugin = { module = "dev.detekt:detekt-gradle-plugin", version.ref = "detekt" }
+ksp-gradlePlugin = { module = "com.google.devtools.ksp:com.google.devtools.ksp.gradle.plugin", version.ref = "ksp" }
+kotest-gradlePlugin = { module = "io.kotest:io.kotest.gradle.plugin", version.ref = "kotest" }
+
+[plugins]
+kotlinMultiplatform = { id = "org.jetbrains.kotlin.multiplatform", version.ref = "kotlin" }
+detekt = { id = "dev.detekt", version.ref = "detekt" }
