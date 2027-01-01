@@ -40,6 +40,11 @@ internal object Offline : SyncFailure {
     override val meaning: FailureMeaning get() = FailureMeaning.NOT_DELIVERED
 }
 
+internal object NoAnswer : SyncFailure {
+    override val code: String get() = "NO_ANSWER"
+    override val meaning: FailureMeaning get() = FailureMeaning.NO_ANSWER
+}
+
 /** One of the app's tables. [refuses] names the ids it can't write. */
 internal class MemoryTable<T : SyncPayload> : MirrorTable<T> {
     val rows = mutableMapOf<String, T>()
@@ -90,6 +95,9 @@ internal class FakeServer : SyncServer {
     /** Runs before each answer, with the number of the request. */
     var beforeAnswer: suspend (Int) -> Unit = {}
 
+    /** Runs before each page arrives, but after the server has looked, with the number of the request. */
+    var beforePageArrives: suspend (Int) -> Unit = {}
+
     /** Answers in place of the server when it gives something. */
     var answer: (since: Long) -> SyncResult<SyncPage>? = { null }
 
@@ -118,14 +126,35 @@ internal class FakeServer : SyncServer {
     /** A domain whose readings all fail. */
     var failsReading: String? = null
 
+    /** Why they fail. May throw, as an app's own code can. */
+    var readFailure: () -> SyncFailure = { Offline }
+
     /** Answers a reading in place of the server when it gives something. */
     var readAnswer: (ids: List<String>) -> SyncResult<SyncPage>? = { null }
+
+    /** The cursors each question about what changed came with. */
+    val askedWhatChanged = mutableListOf<Map<String, Long>>()
+
+    /** Answers the question about what changed in place of the server when it gives something. */
+    var changesAnswer: () -> SyncResult<Set<String>>? = { null }
+
+    /** The domains that give no pages, and why. */
+    val pullFailures = mutableMapOf<String, SyncFailure>()
+
+    /** The domains pages were asked of, in order. */
+    val pulled = mutableListOf<String>()
+
+    override suspend fun changes(cursors: Map<String, Long>): SyncResult<Set<String>> {
+        askedWhatChanged += cursors
+        val newest = rows.values.maxOfOrNull { [revision, _] -> revision } ?: 0
+        return changesAnswer() ?: SyncResult.Success(cursors.filterValues { it < newest }.keys)
+    }
 
     override suspend fun read(
         domain: String,
         ids: List<String>,
     ): SyncResult<SyncPage> {
-        if (domain == failsReading) return SyncResult.Failure(Offline)
+        if (domain == failsReading) return SyncResult.Failure(readFailure())
         read += ids
         val items = ids.mapNotNull { rows[it] }.map { [_, text] -> text }
         beforeReadArrives()
@@ -138,10 +167,13 @@ internal class FakeServer : SyncServer {
         limit: Int,
     ): SyncResult<SyncPage> {
         asked += since
+        pulled += domain
+        pullFailures[domain]?.let { return SyncResult.Failure(it) }
         beforeAnswer(asked.size)
         answer(since)?.let { return it }
         val newer = rows.values.filter { [revision, _] -> revision > since }.sortedBy { [revision, _] -> revision }
         val page = newer.take(limit)
+        beforePageArrives(asked.size)
         return SyncResult.Success(
             SyncPage(
                 domain = domain,

@@ -1,6 +1,7 @@
 package com.calypsan.synckit.client
 
 import com.calypsan.synckit.contract.FailureMeaning
+import com.calypsan.synckit.contract.SyncError
 import com.calypsan.synckit.contract.SyncFailure
 import com.calypsan.synckit.contract.SyncPage
 import com.calypsan.synckit.contract.SyncPayload
@@ -28,7 +29,8 @@ import kotlinx.serialization.json.contentOrNull
  *   others that belong to it.
  * - Something the person made and the server refused stays until the person lets it go.
  *
- * Bring one domain up to date at a time: nothing here waits for another call to finish.
+ * Bring one domain up to date at a time: nothing here waits for another call to finish. A [SyncLoop] sees to that, and
+ * to when each of these is called.
  */
 class SyncClient(
     private val server: SyncServer,
@@ -40,6 +42,18 @@ class SyncClient(
     /** How many rows to ask for at once. The server must be willing to give that many. */
     private val pageSize: Int = 100,
 ) {
+    /** Those of [domains] in which the server has something newer than [person]'s copy. */
+    internal suspend fun changed(
+        person: String,
+        domains: List<SyncDomain<*>>,
+    ): SyncResult<List<SyncDomain<*>>> {
+        val cursors = domains.associate { it.key.name to store.cursor(person, it.key.name) }
+        return when (val answer = server.changes(cursors)) {
+            is SyncResult.Failure -> answer
+            is SyncResult.Success -> SyncResult.Success(domains.filter { it.key.name in answer.value })
+        }
+    }
+
     /**
      * Brings [person]'s copy of [domain] up to date with everything that changed since the last time. If it fails halfway,
      * the pages that arrived are kept, and the next call goes on from there.
@@ -101,7 +115,7 @@ class SyncClient(
      * [domains] are all the app has, because a repair that concerns none of them is taken to be done.
      *
      * Trouble with one domain doesn't keep the others from being read. Returns the first failure; what it concerned is
-     * read the next time.
+     * read the next time. That a server doesn't have a domain is not one. Without a connection, the others are not tried.
      */
     suspend fun readAgain(
         person: String,
@@ -109,13 +123,21 @@ class SyncClient(
     ): SyncResult<Unit> {
         val unsent = outbox.unsentItems(person)
         val due = outbox.repairs(person).filter { it.item !in unsent }.toSet()
-        val failures =
-            domains.mapNotNull { domain ->
-                (readDue(person, domain, due) as? SyncResult.Failure)?.let { domain to it }
+        val unread = domains.toMutableSet()
+        var trouble: SyncResult.Failure? = null
+        for (domain in domains) {
+            val outcome = attempt { readDue(person, domain, due) }
+            if (outcome !is SyncResult.Failure) {
+                unread -= domain
+                continue
             }
-        val isDone = { repair: Repair -> failures.all { [domain, _] -> domain.rowsOf(repair.item).isEmpty() } }
+            // A server that doesn't have the domain is no trouble. It may have it one day, so the repair stays.
+            if (outcome.failure !is SyncError.UnknownDomain) trouble = trouble ?: outcome
+            if (outcome.failure.meaning.isUnreached()) break
+        }
+        val isDone = { repair: Repair -> unread.all { domain -> domain.rowsOf(repair.item).isEmpty() } }
         for (repair in due.filter(isDone)) outbox.settle(repair)
-        return failures.firstOrNull()?.second ?: SyncResult.Success(Unit)
+        return trouble ?: SyncResult.Success(Unit)
     }
 
     /** Reads the rows of [domain] that the repairs in [due] are about, and those an earlier version passed over. */
@@ -357,6 +379,3 @@ private fun SyncResult<*>.withoutValue(): SyncResult<Unit> =
         is SyncResult.Failure -> this
         is SyncResult.Success -> SyncResult.Success(Unit)
     }
-
-/** The kind of error. Never its message, which may quote what somebody wrote. */
-private fun Exception.name(): String = this::class.simpleName ?: "Exception"
