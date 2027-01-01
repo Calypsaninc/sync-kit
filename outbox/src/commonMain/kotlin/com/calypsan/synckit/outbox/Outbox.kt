@@ -14,7 +14,6 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
-import kotlinx.coroutines.flow.getAndUpdate
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -348,12 +347,14 @@ class Outbox(
             val person = owner.value ?: return@withLock Wave()
             forgetExpired(person)
             val interrupted = sortOutInterrupted(person)
-            val justEdited = editedSinceLastWave.getAndUpdate { emptySet() }
+            val justEdited = editedSinceLastWave.value
             val startedAt = now()
             val [later, now] =
                 store.edits(person, EditState.WAITING).distinctBy { it.item }.partition {
                     !ignoringWaits && it.item !in justEdited && retries.waitLeft(it, startedAt) > Duration.ZERO
                 }
+            // Only now that the queue has been read: if that fails, the next wave still has to know.
+            editedSinceLastWave.update { it - justEdited }
             val outcomes = now.mapNotNull { edit -> sendOne(person, edit.id)?.let { edit to it } }
             val failed = outcomes.filter { [_, outcome] -> outcome != Outcome.SENT }
             val sent = outcomes.filter { [_, outcome] -> outcome == Outcome.SENT }.map { [edit, _] -> edit.item }
