@@ -10,6 +10,7 @@ import com.calypsan.synckit.contract.SyncResult
 import com.calypsan.synckit.outbox.EditKind
 import com.calypsan.synckit.outbox.Outbox
 import com.calypsan.synckit.outbox.OutboxChannel
+import com.calypsan.synckit.outbox.OutboxStore
 import com.calypsan.synckit.outbox.testing.InMemoryOutboxStore
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.builtins.serializer
@@ -188,6 +189,8 @@ internal class FakeServer : SyncServer {
 /** Ann's phone, which gets two rows at a time. */
 internal class Phone(
     appVersion: String = "1.0",
+    clock: Clock = Clock.System,
+    edits: OutboxStore = InMemoryOutboxStore(),
 ) {
     val server = FakeServer()
     val table = MemoryTable<Note>()
@@ -199,13 +202,27 @@ internal class Phone(
     /** What the server says to an edit. */
     var verdict: SyncResult<Unit> = SyncResult.Success(Unit)
 
+    /** What reached the sender, in order. */
+    val sent = mutableListOf<String>()
+
+    /** The ids Ann saw as each of them was sent. */
+    val shownWhenSent = mutableListOf<Set<String>>()
+
+    /** Runs as an edit is sent. */
+    var onSend: suspend () -> Unit = {}
+
     val outbox =
         Outbox(
-            store = InMemoryOutboxStore(),
+            store = edits,
             channels = [channel],
-            sender = { verdict },
+            sender = { edit ->
+                sent += edit.item.id
+                shownWhenSent += shown().keys.toSet()
+                onSend()
+                verdict
+            },
             json = Json,
-            clock = Clock.System,
+            clock = clock,
             newId = { "id${++ids}" },
         )
 
@@ -246,4 +263,8 @@ internal class Phone(
     suspend fun passedOver() = store.passedOver("ann", "notes")
 }
 
-internal suspend fun phone(appVersion: String = "1.0") = Phone(appVersion).apply { outbox.signedInAs("ann") }
+internal suspend fun phone(
+    appVersion: String = "1.0",
+    clock: Clock = Clock.System,
+    edits: OutboxStore = InMemoryOutboxStore(),
+) = Phone(appVersion, clock, edits).apply { outbox.signedInAs("ann") }
