@@ -40,6 +40,11 @@ internal object Offline : SyncFailure {
     override val meaning: FailureMeaning get() = FailureMeaning.NOT_DELIVERED
 }
 
+internal object NoAnswer : SyncFailure {
+    override val code: String get() = "NO_ANSWER"
+    override val meaning: FailureMeaning get() = FailureMeaning.NO_ANSWER
+}
+
 /** One of the app's tables. [refuses] names the ids it can't write. */
 internal class MemoryTable<T : SyncPayload> : MirrorTable<T> {
     val rows = mutableMapOf<String, T>()

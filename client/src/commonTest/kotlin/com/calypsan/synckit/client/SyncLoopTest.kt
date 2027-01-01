@@ -4,6 +4,7 @@ import com.calypsan.synckit.contract.FailureMeaning
 import com.calypsan.synckit.contract.SyncDomainKey
 import com.calypsan.synckit.contract.SyncError
 import com.calypsan.synckit.contract.SyncResult
+import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.core.spec.style.FunSpec
 import io.kotest.matchers.collections.shouldBeEmpty
 import io.kotest.matchers.shouldBe
@@ -93,6 +94,13 @@ class SyncLoopTest :
                     phone.server.askedWhatChanged.size shouldBe 2
                     second.cancelAndJoin()
                 }
+            }
+        }
+
+        test("the time between two looks can't be nothing, or it would never stop asking") {
+            val phone = phone()
+            for (every in [0.minutes, (-1).minutes]) {
+                shouldThrow<IllegalArgumentException> { SyncLoop(phone.client, phone.outbox, [phone.notes], every) }
             }
         }
 
@@ -288,17 +296,20 @@ class SyncLoopTest :
                 }
             }
 
-            test("without a connection, the other domains are not tried, and everything stays owed") {
-                val phone = phone()
-                val labels = SyncDomain(SyncDomainKey("labels", Note.serializer()), MemoryTable()) { emptySet() }
-                phone.edit("a", "mine")
-                phone.send()
-                phone.server.has(Note("a", 1, "theirs"))
-                phone.store.savePassedOver(PassedOver("ann", "labels", "l", appVersion = "0.9", error = "any"))
-                phone.server.failsReading = "labels"
-                phone.client.readAgain("ann", [labels, phone.notes]) shouldBe offline
-                phone.server.read.shouldBeEmpty()
-                phone.owed() shouldBe ["a"]
+            test("without an answer, the other domains are not tried, and everything stays owed") {
+                for (reason in [Offline, NoAnswer]) {
+                    val phone = phone()
+                    val labels = SyncDomain(SyncDomainKey("labels", Note.serializer()), MemoryTable()) { emptySet() }
+                    phone.edit("a", "mine")
+                    phone.send()
+                    phone.server.has(Note("a", 1, "theirs"))
+                    phone.store.savePassedOver(PassedOver("ann", "labels", "l", appVersion = "0.9", error = "any"))
+                    phone.server.failsReading = "labels"
+                    phone.server.readFailure = { reason }
+                    phone.client.readAgain("ann", [labels, phone.notes]) shouldBe SyncResult.Failure(reason)
+                    phone.server.read.shouldBeEmpty()
+                    phone.owed() shouldBe ["a"]
+                }
             }
         }
 

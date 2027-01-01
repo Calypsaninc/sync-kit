@@ -34,6 +34,10 @@ class SyncLoop(
     /** How often to ask the server what changed when nothing else gives a reason to. */
     private val every: Duration = 15.minutes,
 ) {
+    init {
+        require(every.isPositive()) { "The time between two looks has to be more than $every" }
+    }
+
     // One at a time: after a change of account, the one before may still be stopping.
     private val runs = Mutex()
 
