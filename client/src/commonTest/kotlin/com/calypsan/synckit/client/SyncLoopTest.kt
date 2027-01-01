@@ -540,7 +540,10 @@ class SyncLoopTest :
                     loop.syncNow() shouldBe done
                     delay(1.seconds)
                     edits.isFull = false
-                    delay(1.minutes)
+                    val sent = phone.sent.size
+                    delay(58.seconds)
+                    phone.sent.size shouldBe sent
+                    delay(2.seconds)
                     phone.outbox
                         .waiting()
                         .first()
