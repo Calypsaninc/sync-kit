@@ -265,13 +265,25 @@ class Outbox(
     }
 
     /**
-     * Whether an edit [person] made to [item] is still to be sent, or on its way. While it is, the server's version of the
-     * item must not replace what the device shows. That holds while nobody is signed in too.
+     * The items [person] has edited and the server has not judged yet, set-aside edits included. The server's version of
+     * such an item must not replace what the device shows. That holds while nobody is signed in too.
      */
-    suspend fun isWaiting(
-        person: String,
-        item: ItemRef,
-    ): Boolean = store.editsOf(person, item).any { it.state != EditState.GIVEN_UP }
+    suspend fun unsentItems(person: String): Set<ItemRef> =
+        store
+            .inTransaction { unsent(person) + store.edits(person, EditState.SENDING) }
+            .map { it.item }
+            .toSet()
+
+    /**
+     * The items [person] may have made that the server did not take. Each is perhaps nowhere but on this device, so it
+     * must not go because the server doesn't have it.
+     */
+    suspend fun givenUpNewItems(person: String): Set<ItemRef> =
+        store
+            .edits(person, EditState.GIVEN_UP)
+            .filter { it.canMakeItsItem() }
+            .map { it.item }
+            .toSet()
 
     /** The edits still to be sent, the one on its way included, oldest first. */
     fun waiting(): Flow<List<QueuedEdit>> = watch(EditState.WAITING, EditState.SENDING)
@@ -313,10 +325,10 @@ class Outbox(
     }
 
     /**
-     * The items to read from the server again. Leave one alone while [isWaiting] says an edit of it is on its way, and
-     * call [settle] once it has been read.
+     * The items [person] is owed a new reading of. Leave one alone while it is among [unsentItems], and call [settle] once
+     * it has been read.
      */
-    suspend fun repairs(): List<Repair> = owner.value?.let { store.repairs(it) }.orEmpty()
+    suspend fun repairs(person: String): List<Repair> = store.repairs(person)
 
     /** Marks [repair] done. One asked for since then stays. */
     suspend fun settle(repair: Repair) {

@@ -64,7 +64,7 @@ class DependentEditsTest :
                 device.answer = { accepted }
                 device.createEntry()
                 val _ = device.outbox.sendWave()
-                device.outbox.isWaiting("ann", list) shouldBe false
+                (list in device.outbox.unsentItems("ann")) shouldBe false
             }
         }
 
@@ -83,9 +83,9 @@ class DependentEditsTest :
                     .first()
                     .map { it.id } shouldContainExactlyInAnyOrder
                     [listUpdate, entryId, entryUpdate]
-                device.outbox.repairs().map { it.item } shouldContainExactlyInAnyOrder
+                device.outbox.repairs("ann").map { it.item } shouldContainExactlyInAnyOrder
                     [list, ItemRef("notes", "other")]
-                device.outbox.isWaiting("ann", entry) shouldBe true
+                (entry in device.outbox.unsentItems("ann")) shouldBe true
                 device.sent shouldBe ["\"list\"", "\"elsewhere\""]
             }
 
@@ -159,7 +159,7 @@ class DependentEditsTest :
                 val other = device.edit("elsewhere", item = "other")
                 device.outbox.dismiss(listId)
                 device.idsIn(EditState.WAITING) shouldBe [other]
-                device.outbox.repairs().map { it.item } shouldContainExactlyInAnyOrder [list, entry]
+                device.outbox.repairs("ann").map { it.item } shouldContainExactlyInAnyOrder [list, entry]
             }
 
             test("it is never forgotten by itself, nor is what was set aside with it") {

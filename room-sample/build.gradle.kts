@@ -37,10 +37,10 @@ dependencies {
 
 // Collapse guards: see the contract module's build script.
 val anchor = "com.calypsan.synckit.room.sample.RoomOutboxStoreTest"
-failBelowDiscoveredTestCount("jvmTest", floor = 30, anchorSpecs = listOf(anchor))
+failBelowDiscoveredTestCount("jvmTest", floor = 31, anchorSpecs = listOf(anchor))
 if (HostManager.hostIsLinux) {
-    failBelowDiscoveredTestCount("linuxX64Test", floor = 29, anchorSpecs = listOf(anchor))
+    failBelowDiscoveredTestCount("linuxX64Test", floor = 30, anchorSpecs = listOf(anchor))
 }
 if (HostManager.hostIsMac) {
-    failBelowDiscoveredTestCount("iosSimulatorArm64Test", floor = 29, anchorSpecs = listOf(anchor))
+    failBelowDiscoveredTestCount("iosSimulatorArm64Test", floor = 30, anchorSpecs = listOf(anchor))
 }
