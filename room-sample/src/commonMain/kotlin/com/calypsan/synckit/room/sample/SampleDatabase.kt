@@ -10,9 +10,9 @@ import androidx.room3.Query
 import androidx.room3.RoomDatabase
 import androidx.room3.RoomDatabaseConstructor
 import androidx.room3.Upsert
-import com.calypsan.synckit.client.room.CursorRow
 import com.calypsan.synckit.client.room.PassedOverRow
 import com.calypsan.synckit.client.room.ProgressDao
+import com.calypsan.synckit.client.room.ProgressRow
 import com.calypsan.synckit.outbox.room.OutboxDao
 import com.calypsan.synckit.outbox.room.QueuedEditRow
 import com.calypsan.synckit.outbox.room.RepairRow
@@ -53,7 +53,7 @@ interface SchemaDao {
 
 /** An app's database, as an app would write it. */
 @Database(
-    entities = [Note::class, QueuedEditRow::class, RepairRow::class, CursorRow::class, PassedOverRow::class],
+    entities = [Note::class, QueuedEditRow::class, RepairRow::class, ProgressRow::class, PassedOverRow::class],
     version = 1,
     exportSchema = false,
 )

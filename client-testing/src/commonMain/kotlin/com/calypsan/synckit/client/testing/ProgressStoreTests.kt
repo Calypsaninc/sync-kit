@@ -1,6 +1,7 @@
 package com.calypsan.synckit.client.testing
 
 import com.calypsan.synckit.client.PassedOver
+import com.calypsan.synckit.client.Progress
 import com.calypsan.synckit.client.ProgressStore
 import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.core.spec.style.FunSpec
@@ -11,14 +12,16 @@ import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
+import kotlin.time.Instant
 
 private const val ANN = "ann"
 private const val NOTES = "notes"
 private const val BEFORE = "before"
 
-/** A cursor like any other, and the one after it. */
-private const val CURSOR = 7L
-private const val NEXT_CURSOR = CURSOR + 1
+/** Progress like any other, with everything filled in, and the one after it. */
+private val PROGRESS =
+    Progress(cursor = 7, history = "first", forgottenUpTo = 3, checkedAt = Instant.fromEpochMilliseconds(1))
+private val NEXT_PROGRESS = PROGRESS.copy(cursor = 8)
 
 private fun passedOver(
     itemId: String?,
@@ -48,30 +51,30 @@ private fun stop(): Nothing = throw Stop()
  * It can't check that the store shares a transaction with the app's own tables. Test that beside it.
  */
 fun FunSpec.progressStoreTests(newStore: suspend () -> ProgressStore) {
-    cursorTests(newStore)
+    progressTests(newStore)
     passedOverTests(newStore)
     transactionTests(newStore)
 }
 
-private fun FunSpec.cursorTests(newStore: suspend () -> ProgressStore) {
-    test("a cursor starts at zero, and is the last one saved, lower or higher") {
+private fun FunSpec.progressTests(newStore: suspend () -> ProgressStore) {
+    test("there is no progress at first, and then it is what was last saved, exactly") {
         val store = newStore()
-        store.cursor(ANN, NOTES) shouldBe 0
-        for (cursor in [CURSOR, Long.MAX_VALUE, 1L]) {
-            store.saveCursor(ANN, NOTES, cursor)
-            store.cursor(ANN, NOTES) shouldBe cursor
+        store.progress(ANN, NOTES) shouldBe null
+        for (progress in [PROGRESS, Progress(Long.MAX_VALUE), Progress(), PROGRESS.copy(forgottenUpTo = Long.MAX_VALUE)]) {
+            store.saveProgress(ANN, NOTES, progress)
+            store.progress(ANN, NOTES) shouldBe progress
         }
     }
 
-    test("each person has a cursor of their own in each domain") {
+    test("each person has progress of their own in each domain") {
         val store = newStore()
-        store.saveCursor(ANN, NOTES, 1)
-        store.saveCursor(ANN, "tags", 2)
-        store.saveCursor("bea", NOTES, CURSOR)
-        store.cursor(ANN, NOTES) shouldBe 1
-        store.cursor(ANN, "tags") shouldBe 2
-        store.cursor("bea", NOTES) shouldBe CURSOR
-        store.cursor("bea", "tags") shouldBe 0
+        store.saveProgress(ANN, NOTES, Progress(1))
+        store.saveProgress(ANN, "tags", Progress(2))
+        store.saveProgress("bea", NOTES, PROGRESS)
+        store.progress(ANN, NOTES) shouldBe Progress(1)
+        store.progress(ANN, "tags") shouldBe Progress(2)
+        store.progress("bea", NOTES) shouldBe PROGRESS
+        store.progress("bea", "tags") shouldBe null
     }
 }
 
@@ -118,13 +121,13 @@ private fun FunSpec.transactionTests(newStore: suspend () -> ProgressStore) {
         store.savePassedOver(passedOver(BEFORE))
         shouldThrow<Stop> {
             store.inTransaction {
-                store.saveCursor(ANN, NOTES, CURSOR)
+                store.saveProgress(ANN, NOTES, PROGRESS)
                 store.savePassedOver(passedOver("during"))
                 store.deletePassedOver(ANN, NOTES, BEFORE)
                 stop()
             }
         }
-        store.cursor(ANN, NOTES) shouldBe 0
+        store.progress(ANN, NOTES) shouldBe null
         store.passedOver(ANN, NOTES) shouldBe [passedOver(BEFORE)]
     }
 
@@ -135,7 +138,7 @@ private fun FunSpec.transactionTests(newStore: suspend () -> ProgressStore) {
             val writer =
                 launch {
                     store.inTransaction {
-                        store.saveCursor(ANN, NOTES, CURSOR)
+                        store.saveProgress(ANN, NOTES, PROGRESS)
                         hasWritten.complete(Unit)
                         awaitCancellation()
                     }
@@ -143,24 +146,24 @@ private fun FunSpec.transactionTests(newStore: suspend () -> ProgressStore) {
             hasWritten.await()
             writer.cancelAndJoin()
         }
-        store.cursor(ANN, NOTES) shouldBe 0
-        store.saveCursor(ANN, NOTES, NEXT_CURSOR)
-        store.cursor(ANN, NOTES) shouldBe NEXT_CURSOR
+        store.progress(ANN, NOTES) shouldBe null
+        store.saveProgress(ANN, NOTES, NEXT_PROGRESS)
+        store.progress(ANN, NOTES) shouldBe NEXT_PROGRESS
     }
 
     test("a transaction that fails inside another undoes its own writes only") {
         val store = newStore()
         store.inTransaction {
-            store.saveCursor(ANN, NOTES, 1)
+            store.saveProgress(ANN, NOTES, PROGRESS)
             shouldThrow<Stop> {
                 store.inTransaction {
-                    store.saveCursor(ANN, NOTES, 2)
+                    store.saveProgress(ANN, NOTES, NEXT_PROGRESS)
                     stop()
                 }
             }
             store.savePassedOver(passedOver("then"))
         }
-        store.cursor(ANN, NOTES) shouldBe 1
+        store.progress(ANN, NOTES) shouldBe PROGRESS
         store.passedOver(ANN, NOTES) shouldBe [passedOver("then")]
     }
 
@@ -168,11 +171,11 @@ private fun FunSpec.transactionTests(newStore: suspend () -> ProgressStore) {
         val store = newStore()
         shouldThrow<Stop> {
             store.inTransaction {
-                store.inTransaction { store.saveCursor(ANN, NOTES, CURSOR) }
-                store.cursor(ANN, NOTES) shouldBe CURSOR
+                store.inTransaction { store.saveProgress(ANN, NOTES, PROGRESS) }
+                store.progress(ANN, NOTES) shouldBe PROGRESS
                 stop()
             }
         }
-        store.cursor(ANN, NOTES) shouldBe 0
+        store.progress(ANN, NOTES) shouldBe null
     }
 }

@@ -1,5 +1,7 @@
 package com.calypsan.synckit.client
 
+import com.calypsan.synckit.contract.DigestComputer
+import com.calypsan.synckit.contract.DomainDigest
 import com.calypsan.synckit.contract.FailureMeaning
 import com.calypsan.synckit.contract.SyncControl
 import com.calypsan.synckit.contract.SyncError
@@ -20,6 +22,8 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
+import kotlin.time.Clock
+import kotlin.time.Duration.Companion.days
 
 /**
  * Brings the server's changes to the device, without undoing what the person has not sent yet.
@@ -27,7 +31,8 @@ import kotlinx.serialization.json.contentOrNull
  * - A page of rows and the cursor behind it are saved in one transaction. The cursor means that everything up to there was
  *   saved, left alone for a reason below, or noted as [PassedOver].
  * - A row this version of the app can't read or save is noted, and the rest goes on.
- * - An older revision never replaces a newer one.
+ * - An older revision never replaces a newer one. Only after the server was asked for a row, or for everything, does its
+ *   answer replace what was here before: then a backup was restored, and its revisions are lower.
  * - A row with an unsent edit is left alone, deletes included. Once the edit is over, the row is left to [readAgain]: a
  *   page may have been on its way since before the server had the edit.
  * - A row is removed for being absent only if the server was asked for it, or for everything, and never together with
@@ -44,6 +49,7 @@ class SyncClient(
     private val json: Json,
     /** The version of the app, noted with each row it has to pass over. */
     private val appVersion: String,
+    private val clock: Clock,
     /** How many rows to ask for at once. The server must be willing to give that many. */
     private val pageSize: Int = 100,
 ) {
@@ -72,7 +78,7 @@ class SyncClient(
     ) {
         val events = changes.mapNotNull { readOrNull(SyncEvent.serializer(domain.key.serializer), it.json) }
         store.inTransaction {
-            val cursor = store.cursor(person, domain.key.name)
+            val cursor = progress(person, domain).cursor
             val kept = keptRows(person, domain)
             // One from before the cursor is history: its row may have been deleted since, with nothing left here to tell.
             for (event in events.filter { it.revision > cursor }) {
@@ -107,16 +113,92 @@ class SyncClient(
             null
         }
 
-    /** Those of [domains] in which the server has something newer than [person]'s copy. */
-    internal suspend fun changed(
+    /** What is new in [domains] for [person]. */
+    internal suspend fun changes(
         person: String,
         domains: List<SyncDomain<*>>,
-    ): SyncResult<List<SyncDomain<*>>> {
-        val cursors = domains.associate { it.key.name to store.cursor(person, it.key.name) }
-        return when (val answer = server.changes(cursors)) {
-            is SyncResult.Failure -> answer
-            is SyncResult.Success -> SyncResult.Success(domains.filter { it.key.name in answer.value })
+    ): SyncResult<Changes> = server.changes(domains.associate { it.key.name to progress(person, it).cursor })
+
+    /**
+     * Brings [person]'s copy of [domain] up to date, given the [changes] there are: with what is new, or from the
+     * beginning if the server was restored or has forgotten deletes the device may have missed.
+     */
+    internal suspend fun <T : SyncPayload> follow(
+        person: String,
+        domain: SyncDomain<T>,
+        changes: Changes,
+    ): SyncResult<Unit> {
+        val name = domain.key.name
+        val forgottenUpTo = changes.forgottenUpTo[name] ?: 0
+        val known = store.progress(person, name)
+        if (known == null) {
+            val start = Progress(history = changes.history, forgottenUpTo = forgottenUpTo, checkedAt = clock.now())
+            store.saveProgress(person, name, start)
+        } else {
+            val history = changes.history ?: known.history
+            val hasMissedDeletes = forgottenUpTo > maxOf(known.cursor, known.forgottenUpTo)
+            if (history != known.history || hasMissedDeletes) {
+                // Saved only at the end, so that a reading that is cut short is begun again.
+                val start = known.copy(history = history, forgottenUpTo = forgottenUpTo)
+                return readAll(person, domain, start)
+            }
         }
+        return if (name in changes.domains) catchUp(person, domain) else SyncResult.Success(Unit)
+    }
+
+    /**
+     * Compares those of [domains] that were not compared for a day, and returns the ones that are not as on the server.
+     * Call it when they are up to date. If the server can't be asked, none are, and the next call tries again.
+     */
+    internal suspend fun differing(
+        person: String,
+        domains: List<SyncDomain<*>>,
+    ): List<SyncDomain<*>> {
+        val digests =
+            domains.mapNotNull { domain -> digestIfDue(person, domain)?.let { domain to it } }
+        if (digests.isEmpty()) return []
+        val asked = digests.associate { [domain, digest] -> domain.key.name to digest.cursor }
+        val answer = attempt { server.digests(asked) }
+        if (answer !is SyncResult.Success) return []
+        val [different, same] =
+            digests.partition { [domain, digest] -> (answer.value[domain.key.name] ?: digest) != digest }
+        for ([domain, _] in same) {
+            store.inTransaction {
+                store.saveProgress(person, domain.key.name, progress(person, domain).copy(checkedAt = clock.now()))
+            }
+        }
+        return different.map { [domain, _] -> domain }
+    }
+
+    /** The fingerprint of [person]'s copy of [domain], unless it was compared lately or is known not to be the same. */
+    private suspend fun digestIfDue(
+        person: String,
+        domain: SyncDomain<*>,
+    ): DomainDigest? =
+        store.inTransaction {
+            val name = domain.key.name
+            val progress = progress(person, domain)
+            // Either way: the clock may have been wrong when it was last compared.
+            val isDue = progress.checkedAt?.let { (clock.now() - it).absoluteValue >= CHECKED_EVERY } ?: true
+            val isComparable =
+                isDue && keptRows(person, domain).always.isEmpty() && store.passedOver(person, name).isEmpty()
+            ifOrNull(isComparable) {
+                // One above the cursor counts: now that everything is here, it isn't on the server.
+                val confirmed = domain.table.revisions().filterValues { it > 0 }
+                DigestComputer.compute(progress.cursor, confirmed.toList())
+            }
+        }
+
+    /** Makes [person]'s copy of [domain], which is among the [differing], like the server's. */
+    internal suspend fun putRight(
+        person: String,
+        domain: SyncDomain<*>,
+    ): SyncResult<Unit> {
+        val cursor = progress(person, domain).cursor
+        val caughtUp = catchUp(person, domain)
+        // If there was something new, that may have been the difference. The next comparison tells.
+        val isExplained = caughtUp is SyncResult.Failure || progress(person, domain).cursor != cursor
+        return if (isExplained) caughtUp else readAll(person, domain)
     }
 
     /**
@@ -129,13 +211,13 @@ class SyncClient(
     ): SyncResult<Unit> {
         val name = domain.key.name
         val result =
-            forEachPage(name, since = store.cursor(person, name)) { rows, cursor ->
+            forEachPage(name, since = progress(person, domain).cursor) { rows, cursor ->
                 store.inTransaction {
                     val kept = keptRows(person, domain)
                     for (row in rows) {
                         val _ = take(person = person, domain = domain, text = row, kept = kept)
                     }
-                    store.saveCursor(person, name, cursor)
+                    store.saveProgress(person, name, progress(person, domain).copy(cursor = cursor))
                 }
             }
         return result.withoutValue()
@@ -143,13 +225,21 @@ class SyncClient(
 
     /**
      * Reads all of [domain] again from the beginning, and then removes the rows the server no longer has. Those it never
-     * confirmed stay, and so do those with an unsent edit.
+     * confirmed stay, and so do those with an unsent edit. What the server has replaces what was here before, even if that
+     * had a higher revision.
      *
      * If it fails halfway, nothing is removed and the cursor stays where it was. The next call starts over.
      */
     suspend fun <T : SyncPayload> readAll(
         person: String,
         domain: SyncDomain<T>,
+    ): SyncResult<Unit> = readAll(person, domain, start = progress(person, domain))
+
+    /** Saves [start] with the new cursor once everything is read. */
+    private suspend fun <T : SyncPayload> readAll(
+        person: String,
+        domain: SyncDomain<T>,
+        start: Progress,
     ): SyncResult<Unit> {
         val name = domain.key.name
         // Only what was here before the first question can be missing from the answers.
@@ -159,17 +249,23 @@ class SyncClient(
             forEachPage(name, since = 0) { rows, _ ->
                 store.inTransaction {
                     val kept = keptRows(person, domain)
-                    rows.mapTo(arrived) { take(person = person, domain = domain, text = it, kept = kept) }
+                    rows.mapTo(arrived) {
+                        take(person = person, domain = domain, text = it, kept = kept, before = before)
+                    }
                 }
             }
         if (result is SyncResult.Success) {
             store.inTransaction {
                 // A row without a readable id could be any of those that seem to be missing.
                 if (null !in arrived) {
+                    // Notes on rows that are neither there nor here. One on a row that is here is for whoever reads that again.
+                    val absent = store.passedOver(person, name).map { it.itemId }.filter { it !in arrived }
+                    for (id in absent) {
+                        if (id == null || domain.table.revisionOf(id) == null) store.deletePassedOver(person, name, id)
+                    }
                     removeMissing(person, domain, before.filterKeys { it !in arrived })
-                    store.deletePassedOver(person, name, itemId = null)
                 }
-                store.saveCursor(person, name, result.value)
+                store.saveProgress(person, name, start.copy(cursor = result.value, checkedAt = clock.now()))
             }
         }
         return result.withoutValue()
@@ -220,6 +316,7 @@ class SyncClient(
         val retried = passedOverEarlier(person, name).filterNotNull().filter { it !in waiting }
         val ids = due.flatMap { domain.rowsOf(it.item) } + retried
         for (asked in ids.distinct().chunked(pageSize)) {
+            val before = store.inTransaction { domain.revisionsOf(asked) }
             val page =
                 when (val answer = server.read(name, asked)) {
                     is SyncResult.Failure -> return answer
@@ -229,7 +326,9 @@ class SyncClient(
             store.inTransaction {
                 val kept = keptRows(person, domain, answered = due)
                 val arrived =
-                    page.items.map { take(person = person, domain = domain, text = it, kept = kept) }.toSet()
+                    page.items
+                        .map { take(person = person, domain = domain, text = it, kept = kept, before = before) }
+                        .toSet()
                 for (id in asked.filter { it !in arrived }) {
                     if (null in arrived) {
                         // It may be the row without a readable id.
@@ -242,6 +341,11 @@ class SyncClient(
         }
         return SyncResult.Success(Unit)
     }
+
+    private suspend fun progress(
+        person: String,
+        domain: SyncDomain<*>,
+    ): Progress = store.progress(person, domain.key.name) ?: Progress()
 
     /** The ids of the rows another version of the app could not use; null for one without a readable id. */
     private suspend fun passedOverEarlier(
@@ -274,13 +378,14 @@ class SyncClient(
 
     /**
      * Brings one row to the device, unless what is there is newer or among the [kept]. Returns the row's id, or null if it
-     * can't be read.
+     * can't be read. See [put] for [before].
      */
     private suspend fun <T : SyncPayload> take(
         person: String,
         domain: SyncDomain<T>,
         text: String,
         kept: KeptRows,
+        before: Map<String, Long> = emptyMap(),
     ): String? {
         val row =
             try {
@@ -292,19 +397,25 @@ class SyncClient(
                 passOver(person = person, domain = domain, id = id, error = e.name())
                 return id
             }
-        put(person = person, domain = domain, row = row, kept = kept)
+        put(person = person, domain = domain, row = row, kept = kept, before = before)
         return row.id
     }
 
-    /** Brings [row] to the device, unless what is there is newer or among the [kept]. */
+    /**
+     * Brings [row] to the device, unless what is there is newer or among the [kept]. A row that is still as it was [before]
+     * the server was asked is never newer than the answer, whatever its revision.
+     */
     private suspend fun <T : SyncPayload> put(
         person: String,
         domain: SyncDomain<T>,
         row: T,
         kept: KeptRows,
+        before: Map<String, Long> = emptyMap(),
     ) {
+        val isNewerHere =
+            domain.hasNewer(row.id, row.revision) && domain.table.revisionOf(row.id) != before[row.id]
         when {
-            domain.hasNewer(row.id, row.revision) || row.id in kept.always -> Unit
+            isNewerHere || row.id in kept.always -> Unit
             row.deletedAt == null -> write(person, domain, row.id) { domain.table.save(row) }
             else -> removeGone(person = person, domain = domain, id = row.id, kept = kept)
         }
@@ -427,6 +538,8 @@ class SyncClient(
     private companion object {
         /** Noted for a row that was asked for and may be the one that came without a readable id. */
         const val NOT_IDENTIFIED = "NotIdentified"
+
+        val CHECKED_EVERY = 1.days
     }
 
     /** A server that says there is more but never moves on would be asked forever. */
@@ -447,6 +560,12 @@ private suspend fun SyncDomain<*>.hasNewer(
     id: String,
     revision: Long,
 ): Boolean = (table.revisionOf(id) ?: 0) > revision
+
+/** The revisions of those of [ids] that are here. */
+private suspend fun SyncDomain<*>.revisionsOf(ids: List<String>): Map<String, Long> =
+    buildMap {
+        for (id in ids) table.revisionOf(id)?.let { put(id, it) }
+    }
 
 /** Whether this page ends above [cursor], or is the empty last one. */
 private fun SyncPage.leadsOnFrom(cursor: Long): Boolean {

@@ -1,6 +1,8 @@
 package com.calypsan.synckit.client
 
 import com.calypsan.synckit.client.testing.InMemoryProgressStore
+import com.calypsan.synckit.contract.DigestComputer
+import com.calypsan.synckit.contract.DomainDigest
 import com.calypsan.synckit.contract.FailureMeaning
 import com.calypsan.synckit.contract.SyncControl
 import com.calypsan.synckit.contract.SyncDomainKey
@@ -159,7 +161,22 @@ internal class FakeServer : SyncServer {
     val askedWhatChanged = mutableListOf<Map<String, Long>>()
 
     /** Answers the question about what changed in place of the server when it gives something. */
-    var changesAnswer: () -> SyncResult<Set<String>>? = { null }
+    var changesAnswer: () -> SyncResult<Changes>? = { null }
+
+    /** The name of its history, if it has one. */
+    var history: String? = null
+
+    /** The highest revision of a deleted row that it forgot. */
+    var forgottenUpTo = 0L
+
+    /** Whether it can be compared with. */
+    var isComparable = false
+
+    /** The cursors each comparison came with. */
+    val compared = mutableListOf<Map<String, Long>>()
+
+    /** Runs before the fingerprints are made. May throw. */
+    var beforeComparing: suspend () -> Unit = {}
 
     /** The domains that give no pages, and why. */
     val pullFailures = mutableMapOf<String, SyncFailure>()
@@ -210,10 +227,34 @@ internal class FakeServer : SyncServer {
         val _ = wire.close(reason)
     }
 
-    override suspend fun changes(cursors: Map<String, Long>): SyncResult<Set<String>> {
+    override suspend fun changes(cursors: Map<String, Long>): SyncResult<Changes> {
         askedWhatChanged += cursors
         val newest = rows.values.maxOfOrNull { [revision, _] -> revision } ?: 0
-        return changesAnswer() ?: SyncResult.Success(cursors.filterValues { it < newest }.keys)
+        val changed = cursors.filterValues { it < newest }.keys
+        val forgotten = if (forgottenUpTo > 0) cursors.mapValues { forgottenUpTo } else emptyMap()
+        return changesAnswer() ?: SyncResult.Success(Changes(changed, history, forgotten))
+    }
+
+    override suspend fun digests(cursors: Map<String, Long>): SyncResult<Map<String, DomainDigest>> {
+        if (!isComparable) return SyncResult.Success(emptyMap())
+        compared += cursors
+        beforeComparing()
+        val live = rows.filterValues { [_, text] -> "deletedAt" !in text }.mapValues { [_, row] -> row.first }
+        return SyncResult.Success(
+            cursors.mapValues { [_, cursor] ->
+                DigestComputer.compute(cursor, live.filterValues { it <= cursor }.toList())
+            },
+        )
+    }
+
+    /** Somebody restores a backup, in which there were only these [notes]. */
+    fun isRestoredTo(
+        vararg notes: Note,
+        history: String? = "second",
+    ) {
+        rows.clear()
+        has(*notes)
+        this.history = history
     }
 
     override suspend fun read(
@@ -254,7 +295,7 @@ internal class FakeServer : SyncServer {
 /** Ann's phone, which gets two rows at a time. */
 internal class Phone(
     appVersion: String = "1.0",
-    clock: Clock = Clock.System,
+    private val clock: Clock = Clock.System,
     edits: OutboxStore = InMemoryOutboxStore(),
 ) {
     val server = FakeServer()
@@ -291,7 +332,7 @@ internal class Phone(
             newId = { "id${++ids}" },
         )
 
-    val client = SyncClient(server, store, outbox, Json, appVersion, pageSize = 2)
+    val client = SyncClient(server, store, outbox, Json, appVersion, clock, pageSize = 2)
 
     suspend fun catchUp(domain: SyncDomain<Note> = notes) = client.catchUp("ann", domain)
 
@@ -300,7 +341,7 @@ internal class Phone(
     suspend fun readAgain(domain: SyncDomain<Note> = notes) = client.readAgain("ann", [domain])
 
     /** Another version of the app on the same phone. */
-    fun updated(appVersion: String) = SyncClient(server, store, outbox, Json, appVersion, pageSize = 2)
+    fun updated(appVersion: String) = SyncClient(server, store, outbox, Json, appVersion, clock, pageSize = 2)
 
     suspend fun owed() = outbox.repairs("ann").map { it.item.id }
 
@@ -323,7 +364,7 @@ internal class Phone(
     /** What Ann sees: each note's text by id. */
     fun shown(): Map<String, String> = table.rows.mapValues { it.value.text }
 
-    suspend fun cursor() = store.cursor("ann", "notes")
+    suspend fun cursor() = store.progress("ann", "notes")?.cursor ?: 0L
 
     suspend fun passedOver() = store.passedOver("ann", "notes")
 }

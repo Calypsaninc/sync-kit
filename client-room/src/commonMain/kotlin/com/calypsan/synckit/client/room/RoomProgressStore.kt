@@ -4,14 +4,16 @@ import androidx.room3.RoomDatabase
 import androidx.room3.immediateTransaction
 import androidx.room3.useWriterConnection
 import com.calypsan.synckit.client.PassedOver
+import com.calypsan.synckit.client.Progress
 import com.calypsan.synckit.client.ProgressStore
+import kotlin.time.Instant
 
 /**
  * A [ProgressStore] in the app's own Room database, the one that holds its outbox too.
  *
  * ```
  * @Database(
- *     entities = [Note::class, QueuedEditRow::class, RepairRow::class, CursorRow::class, PassedOverRow::class],
+ *     entities = [Note::class, QueuedEditRow::class, RepairRow::class, ProgressRow::class, PassedOverRow::class],
  *     version = 1,
  * )
  * abstract class AppDatabase : RoomDatabase() {
@@ -28,17 +30,34 @@ class RoomProgressStore(
     override suspend fun <R> inTransaction(block: suspend () -> R): R =
         database.useWriterConnection { connection -> connection.immediateTransaction { block() } }
 
-    override suspend fun cursor(
+    override suspend fun progress(
         owner: String,
         domain: String,
-    ): Long = dao.cursor(owner, domain) ?: 0
+    ): Progress? {
+        val row = dao.progress(owner, domain) ?: return null
+        return Progress(
+            cursor = row.cursor,
+            history = row.history,
+            forgottenUpTo = row.forgottenUpTo,
+            checkedAt = row.checkedAt?.let { Instant.fromEpochMilliseconds(it) },
+        )
+    }
 
-    override suspend fun saveCursor(
+    override suspend fun saveProgress(
         owner: String,
         domain: String,
-        cursor: Long,
+        progress: Progress,
     ) {
-        dao.saveCursor(CursorRow(owner, domain, cursor))
+        dao.saveProgress(
+            ProgressRow(
+                owner = owner,
+                domain = domain,
+                cursor = progress.cursor,
+                history = progress.history,
+                forgottenUpTo = progress.forgottenUpTo,
+                checkedAt = progress.checkedAt?.toEpochMilliseconds(),
+            ),
+        )
     }
 
     override suspend fun savePassedOver(row: PassedOver) {

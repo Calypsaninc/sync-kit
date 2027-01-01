@@ -89,7 +89,7 @@ class SyncClientTest :
             test("a page that leads nowhere ends it, instead of being asked for again and again") {
                 for (next in [null, 0L, 5L]) {
                     val phone = phone()
-                    phone.store.saveCursor("ann", "notes", 5)
+                    phone.store.saveProgress("ann", "notes", Progress(5))
                     phone.server.answer = { SyncResult.Success(SyncPage("notes", [], nextCursor = next, hasMore = true)) }
                     val result = phone.catchUp().shouldBeInstanceOf<SyncResult.Failure>()
                     result.failure.meaning shouldBe FailureMeaning.UNREADABLE_ANSWER

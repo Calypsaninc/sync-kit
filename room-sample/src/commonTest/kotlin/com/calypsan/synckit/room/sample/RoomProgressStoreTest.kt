@@ -3,6 +3,7 @@ package com.calypsan.synckit.room.sample
 import androidx.room3.Room
 import androidx.sqlite.driver.bundled.BundledSQLiteDriver
 import com.calypsan.synckit.client.MirrorTable
+import com.calypsan.synckit.client.Progress
 import com.calypsan.synckit.client.SyncClient
 import com.calypsan.synckit.client.SyncDomain
 import com.calypsan.synckit.client.SyncServer
@@ -103,7 +104,7 @@ private class SampleApp(
             clock = Clock.System,
             newId = { "e1" },
         )
-    private val client = SyncClient(server, progress, outbox, Json, appVersion = "1.0")
+    private val client = SyncClient(server, progress, outbox, Json, appVersion = "1.0", clock = Clock.System)
     private val notes =
         SyncDomain(SyncDomainKey("notes", SentNote.serializer()), NoteTable(database.notes(), afterSaving))
 
@@ -148,7 +149,7 @@ class RoomProgressStoreTest :
             app.catchUp() shouldBe SyncResult.Success(Unit)
             database.outbox().find(id) shouldBe queued
             app.shown() shouldBe ["a: theirs", "b: mine", "c: theirs"]
-            app.progress.cursor("ann", "notes") shouldBe 3
+            app.progress.progress("ann", "notes") shouldBe Progress(3)
         }
 
         test("once the edit is accepted, its item is read again") {
@@ -169,7 +170,7 @@ class RoomProgressStoreTest :
             app.catchUp() shouldBe SyncResult.Success(Unit)
             app.shown() shouldBe ["a: theirs", "c: theirs"]
             app.progress.passedOver("ann", "notes").map { it.itemId } shouldBe ["b"]
-            app.progress.cursor("ann", "notes") shouldBe 3
+            app.progress.progress("ann", "notes") shouldBe Progress(3)
         }
 
         test("a page cancelled halfway leaves neither rows nor progress, and the next try works") {
@@ -188,21 +189,22 @@ class RoomProgressStoreTest :
                 catchingUp.cancelAndJoin()
             }
             stuck.shown() shouldBe []
-            stuck.progress.cursor("ann", "notes") shouldBe 0
+            stuck.progress.progress("ann", "notes") shouldBe null
             val app = SampleApp(database)
             app.catchUp() shouldBe SyncResult.Success(Unit)
             app.shown() shouldBe ["a: theirs", "b: theirs", "c: theirs"]
-            app.progress.cursor("ann", "notes") shouldBe 3
+            app.progress.progress("ann", "notes") shouldBe Progress(3)
             app.progress.passedOver("ann", "notes") shouldBe []
         }
 
         test("the tables keep their form") {
             // A change here breaks every app's database until it migrates. Never make one without saying so in the release.
             val schema = open().schema()
-            schema.of("sync_cursor") shouldBe
+            schema.of("sync_progress") shouldBe
                 [
-                    "CREATE TABLE `sync_cursor` (" +
+                    "CREATE TABLE `sync_progress` (" +
                         "`owner` TEXT NOT NULL, `domain` TEXT NOT NULL, `cursor` INTEGER NOT NULL, " +
+                        "`history` TEXT, `forgottenUpTo` INTEGER NOT NULL, `checkedAt` INTEGER, " +
                         "PRIMARY KEY(`owner`, `domain`))",
                 ]
             schema.of("sync_passed_over") shouldBe

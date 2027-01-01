@@ -72,6 +72,9 @@ class SyncLoop(
      * If the server has a live connection to offer, its changes are here as they happen. The rest goes on as it would
      * without one, so losing it does no harm.
      *
+     * If the server was restored from a backup, or has forgotten deletes the device may have missed, everything is read
+     * again. Once a day the device compares what it has with the server, in case something went wrong unnoticed.
+     *
      * An edit is sent as soon as it is made. At the start, and after the server could not be reached, what is new is
      * fetched first, unless that takes more than 10 seconds.
      */
@@ -218,16 +221,32 @@ class SyncLoop(
             is SyncResult.Failure -> null
         }
 
-    /** Asks what changed and fetches it. Trouble with one domain doesn't hold up the others, but it is reported. */
+    /** Asks what changed and fetches it. Once everything is here, it is compared with the server's if that is due. */
     private suspend fun catchUp(person: String): SyncResult<Unit> {
-        val changed =
-            when (val answer = attempt { client.changed(person, domains) }) {
+        val changes =
+            when (val answer = attempt { client.changes(person, domains) }) {
                 is SyncResult.Failure -> return answer
                 is SyncResult.Success -> answer.value
             }
+        val result = inEach(domains) { domain -> client.follow(person, domain, changes) }
+        if (result is SyncResult.Failure) return result
+        return when (val different = attempt { SyncResult.Success(client.differing(person, domains)) }) {
+            is SyncResult.Failure -> different
+            is SyncResult.Success -> inEach(different.value) { domain -> client.putRight(person, domain) }
+        }
+    }
+
+    /**
+     * Does [work] in each of [domains]. Trouble with one doesn't hold up the others, but it is returned. That the server
+     * doesn't have a domain is none.
+     */
+    private suspend fun inEach(
+        domains: List<SyncDomain<*>>,
+        work: suspend (SyncDomain<*>) -> SyncResult<Unit>,
+    ): SyncResult<Unit> {
         var result: SyncResult<Unit> = SyncResult.Success(Unit)
-        for (domain in changed) {
-            val outcome = attempt { client.catchUp(person, domain) }
+        for (domain in domains) {
+            val outcome = attempt { work(domain) }
             if (outcome !is SyncResult.Failure || outcome.failure is SyncError.UnknownDomain) continue
             result = firstFailure(result, outcome)
             if (outcome.failure.meaning.isUnreached()) break

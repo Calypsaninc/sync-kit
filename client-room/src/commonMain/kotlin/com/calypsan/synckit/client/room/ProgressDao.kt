@@ -11,14 +11,14 @@ import androidx.room3.Query
  */
 @Dao
 interface ProgressDao {
-    @Query("SELECT cursor FROM sync_cursor WHERE owner = :owner AND domain = :domain")
-    suspend fun cursor(
+    @Query("SELECT * FROM sync_progress WHERE owner = :owner AND domain = :domain")
+    suspend fun progress(
         owner: String,
         domain: String,
-    ): Long?
+    ): ProgressRow?
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
-    suspend fun saveCursor(row: CursorRow)
+    suspend fun saveProgress(row: ProgressRow)
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun savePassedOver(row: PassedOverRow)
