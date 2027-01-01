@@ -785,13 +785,14 @@ class SyncLoopTest :
                 }
             }
 
-            test("a request that is cancelled from the other side is a failure like any other, and it goes on") {
+            test("a request that is cancelled from the other side is one that got no answer, and it goes on") {
                 val phone = phone()
-                phone.server.has(Note("a", 1, "A"))
-                phone.server.beforeAnswer = { request ->
-                    if (request == 1) throw CancellationException("the session was closed")
-                }
-                phone.syncing {
+                phone.syncing { loop ->
+                    phone.server.has(Note("a", 1, "A"))
+                    phone.server.beforeAnswer = { throw CancellationException("the session was closed") }
+                    val failure = loop.syncNow().shouldBeInstanceOf<SyncResult.Failure>().failure
+                    failure.meaning shouldBe FailureMeaning.NO_ANSWER
+                    phone.server.beforeAnswer = {}
                     delay(10.seconds)
                     phone.shown() shouldBe mapOf("a" to "A")
                 }
