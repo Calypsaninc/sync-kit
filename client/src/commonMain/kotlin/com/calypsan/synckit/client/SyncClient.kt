@@ -52,9 +52,9 @@ class SyncClient(
         val result =
             forEachPage(name, since = store.cursor(person, name)) { rows, cursor ->
                 store.inTransaction {
-                    val left = rowsToLeave(person, domain)
+                    val kept = keptRows(person, domain)
                     for (row in rows) {
-                        val _ = take(person = person, domain = domain, text = row, left = left)
+                        val _ = take(person = person, domain = domain, text = row, kept = kept)
                     }
                     store.saveCursor(person, name, cursor)
                 }
@@ -79,8 +79,8 @@ class SyncClient(
         val result =
             forEachPage(name, since = 0) { rows, _ ->
                 store.inTransaction {
-                    val left = rowsToLeave(person, domain)
-                    rows.mapTo(arrived) { take(person = person, domain = domain, text = it, left = left) }
+                    val kept = keptRows(person, domain)
+                    rows.mapTo(arrived) { take(person = person, domain = domain, text = it, kept = kept) }
                 }
             }
         if (result is SyncResult.Success) {
@@ -125,12 +125,11 @@ class SyncClient(
         due: Set<Repair>,
     ): SyncResult<Unit> {
         val name = domain.key.name
-        val passedOver = store.passedOver(person, name).filter { it.appVersion != appVersion }.map { it.itemId }
-        if (null in passedOver) {
+        if (null in passedOverEarlier(person, name)) {
             val all = readAll(person, domain)
             if (all is SyncResult.Failure) return all
         }
-        val ids = due.flatMap { domain.rowsOf(it.item) } + passedOver.filterNotNull()
+        val ids = due.flatMap { domain.rowsOf(it.item) } + passedOverEarlier(person, name).filterNotNull()
         for (asked in ids.distinct().chunked(pageSize)) {
             val page =
                 when (val answer = server.read(name, asked)) {
@@ -139,28 +138,25 @@ class SyncClient(
                 }
             if (page.hasMore) return SyncResult.Failure(AnswerCutShort)
             store.inTransaction {
-                val left = rowsToLeave(person, domain, answered = due)
+                val kept = keptRows(person, domain, answered = due)
                 val arrived =
-                    page.items.map { take(person = person, domain = domain, text = it, left = left) }.toSet()
+                    page.items.map { take(person = person, domain = domain, text = it, kept = kept) }.toSet()
                 // A row without a readable id could be any of those that seem to be missing.
-                if (null !in arrived) removeGone(person, domain, asked.filter { it !in arrived && it !in left })
+                if (null !in arrived) {
+                    for (id in asked.filter { it !in arrived }) {
+                        removeGone(person = person, domain = domain, id = id, kept = kept)
+                    }
+                }
             }
         }
         return SyncResult.Success(Unit)
     }
 
-    /** Removes the rows called [ids], which the server doesn't have, except what the person made and it did not take. */
-    private suspend fun removeGone(
+    /** The ids of the rows another version of the app could not use; null for one without a readable id. */
+    private suspend fun passedOverEarlier(
         person: String,
-        domain: SyncDomain<*>,
-        ids: List<String>,
-    ) {
-        val givenUp = outbox.givenUpNewItems(person).flatMap(domain.rowsOf).toSet()
-        for (id in ids) {
-            val isOnlyHere = id in givenUp && domain.table.revisionOf(id) == 0L
-            if (!isOnlyHere) write(person, domain, id) { domain.table.remove(id) }
-        }
-    }
+        domain: String,
+    ): List<String?> = store.passedOver(person, domain).filter { it.appVersion != appVersion }.map { it.itemId }
 
     /**
      * Asks for everything in [domain] above [since], and gives [onPage] each page's rows and the cursor behind them.
@@ -186,14 +182,14 @@ class SyncClient(
     }
 
     /**
-     * Brings one row to the device, unless it is among those [left] alone or older than what is there. Returns the row's
-     * id, or null if it can't be read.
+     * Brings one row to the device, unless what is there is newer or among the [kept]. Returns the row's id, or null if it
+     * can't be read.
      */
     private suspend fun <T : SyncPayload> take(
         person: String,
         domain: SyncDomain<T>,
         text: String,
-        left: Set<String>,
+        kept: KeptRows,
     ): String? {
         val row =
             try {
@@ -206,12 +202,29 @@ class SyncClient(
                 return id
             }
         val isOld = (domain.table.revisionOf(row.id) ?: 0) > row.revision
-        if (!isOld && row.id !in left) {
-            write(person, domain, row.id) {
-                if (row.deletedAt == null) domain.table.save(row) else domain.table.remove(row.id)
-            }
+        when {
+            isOld || row.id in kept.always -> Unit
+            row.deletedAt == null -> write(person, domain, row.id) { domain.table.save(row) }
+            else -> removeGone(person = person, domain = domain, id = row.id, kept = kept)
         }
         return row.id
+    }
+
+    /** Removes the row called [id], which the server doesn't have, unless it is among the [kept]. */
+    private suspend fun removeGone(
+        person: String,
+        domain: SyncDomain<*>,
+        id: String,
+        kept: KeptRows,
+    ) {
+        when {
+            id in kept.always -> Unit
+
+            // The server's answer has been dealt with: the row may be nowhere but here.
+            id in kept.ifUnconfirmed && domain.table.revisionOf(id) == 0L -> forget(person, domain, id)
+
+            else -> write(person, domain, id) { domain.table.remove(id) }
+        }
     }
 
     /** Removes those of [missing], ids with the revision they had, that are still as they were. */
@@ -220,26 +233,37 @@ class SyncClient(
         domain: SyncDomain<*>,
         missing: Map<String, Long>,
     ) {
-        val left = rowsToLeave(person, domain)
+        val kept = keptRows(person, domain)
         for ([id, revision] in missing) {
             val isConfirmed = revision > 0
-            if (isConfirmed && domain.table.revisionOf(id) == revision && id !in left) {
+            if (isConfirmed && domain.table.revisionOf(id) == revision && id !in kept.always) {
                 write(person, domain, id) { domain.table.remove(id) }
             }
         }
     }
 
+    /** The rows of one domain that have to stay as they are. */
+    private data class KeptRows(
+        /** Those with an unsent edit, and those owed a new reading. */
+        val always: Set<String>,
+        /** Those the person may have made and the server did not take. They stay if it has never confirmed them. */
+        val ifUnconfirmed: Set<String>,
+    )
+
     /**
-     * The rows that have to stay as they are: those with an unsent edit, and those owed a new reading, unless it is one of
-     * [answered] that is being dealt with. Ask in the transaction that writes, or an edit could come in between.
+     * Which rows of [domain] have to stay. The repairs in [answered] don't count, because they are being dealt with. Ask in
+     * the transaction that writes, or an edit could come in between.
      */
-    private suspend fun rowsToLeave(
+    private suspend fun keptRows(
         person: String,
         domain: SyncDomain<*>,
         answered: Set<Repair> = emptySet(),
-    ): Set<String> {
+    ): KeptRows {
         val owed = outbox.repairs(person).filter { it !in answered }.map { it.item }
-        return (outbox.unsentItems(person) + owed).flatMap(domain.rowsOf).toSet()
+        return KeptRows(
+            always = (outbox.unsentItems(person) + owed).flatMap(domain.rowsOf).toSet(),
+            ifUnconfirmed = outbox.givenUpNewItems(person).flatMap(domain.rowsOf).toSet(),
+        )
     }
 
     /** Runs [change] on the row called [id]. If that fails, whatever it wrote is undone and the row is noted. */
@@ -257,8 +281,15 @@ class SyncClient(
             passOver(person = person, domain = domain, id = id, cause = e)
             return
         }
-        store.deletePassedOver(person, domain.key.name, id)
+        forget(person, domain, id)
     }
+
+    /** Drops the note about the row called [id], if there is one. */
+    private suspend fun forget(
+        person: String,
+        domain: SyncDomain<*>,
+        id: String,
+    ) = store.deletePassedOver(person, domain.key.name, id)
 
     private suspend fun passOver(
         person: String,

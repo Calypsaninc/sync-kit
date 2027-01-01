@@ -456,17 +456,22 @@ class SyncClientTest :
                 }
             }
 
-            test("a refused new item stays until Ann lets it go") {
+            test("a refused new item stays until Ann lets it go, even if the server says it was deleted") {
                 for (kind in [EditKind.CREATE, EditKind.UPSERT]) {
-                    val phone = phone()
-                    val id = phone.edit("new", "made here", kind)
-                    phone.send(refused)
-                    phone.readAgain() shouldBe done
-                    phone.shown() shouldBe mapOf("new" to "made here")
-                    phone.owed().shouldBeEmpty()
-                    phone.outbox.dismiss(id)
-                    phone.readAgain() shouldBe done
-                    phone.shown().shouldBeEmpty()
+                    for (isSaidDeleted in [true, false]) {
+                        val phone = phone()
+                        val id = phone.edit("new", "made here", kind)
+                        phone.send(refused)
+                        if (isSaidDeleted) phone.server.has(Note("new", 1, deletedAt = 99))
+                        phone.readAgain() shouldBe done
+                        phone.owed().shouldBeEmpty()
+                        phone.catchUp() shouldBe done
+                        phone.readAll() shouldBe done
+                        phone.shown() shouldBe mapOf("new" to "made here")
+                        phone.outbox.dismiss(id)
+                        phone.readAgain() shouldBe done
+                        phone.shown().shouldBeEmpty()
+                    }
                 }
             }
 
@@ -610,6 +615,30 @@ class SyncClientTest :
                 phone.updated("2.0").readAgain("ann", [phone.notes]) shouldBe done
                 phone.shown() shouldBe mapOf("a" to "A")
                 phone.passedOver().shouldBeEmpty()
+            }
+
+            test("what reading everything has put right is not asked for again") {
+                val phone = phone()
+                phone.server.hasText("a", 1, GIBBERISH)
+                phone.server.hasText("b", 2, unreadable("b"))
+                phone.catchUp()
+                phone.server.has(Note("a", 1, "A"), Note("b", 2, "B"))
+                phone.updated("2.0").readAgain("ann", [phone.notes]) shouldBe done
+                phone.shown() shouldBe mapOf("a" to "A", "b" to "B")
+                phone.server.read.shouldBeEmpty()
+            }
+
+            test("a refused new item that was passed over is asked for once, and stays") {
+                val phone = phone()
+                phone.edit("new", "made here", EditKind.CREATE)
+                phone.send(refused)
+                phone.readAgain()
+                phone.store.savePassedOver(PassedOver("ann", "notes", "new", appVersion = "1.0", error = "any"))
+                phone.server.read.clear()
+                val updated = phone.updated("2.0")
+                repeat(2) { updated.readAgain("ann", [phone.notes]) shouldBe done }
+                phone.server.read shouldBe [["new"]]
+                phone.shown() shouldBe mapOf("new" to "made here")
             }
         }
     })
