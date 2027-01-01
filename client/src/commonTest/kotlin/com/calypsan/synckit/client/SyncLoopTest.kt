@@ -506,6 +506,39 @@ class SyncLoopTest :
                 }
             }
 
+            test("that is so too if only fetching noticed that the connection was gone") {
+                val phone = phone(clock = testCoroutineScheduler.timeSource.asClock(Instant.fromEpochMilliseconds(0)))
+                phone.verdict = SyncResult.Failure(Trouble)
+                phone.syncing { loop ->
+                    phone.edit("a", "mine")
+                    delay(80.seconds)
+                    phone.goOffline()
+                    loop.syncNow() shouldBe offline
+                    delay(aMoment)
+                    phone.comeBack()
+                    loop.syncNow() shouldBe done
+                    delay(aMoment)
+                    phone.outbox
+                        .waiting()
+                        .first()
+                        .shouldBeEmpty()
+                }
+            }
+
+            test("the first edit after an outage that only fetching noticed comes after a fetch too") {
+                val phone = phone()
+                phone.syncing { loop ->
+                    phone.goOffline()
+                    loop.syncNow() shouldBe offline
+                    delay(aMoment)
+                    phone.comeBack()
+                    phone.server.has(Note("b", 1, "B"))
+                    phone.edit("a", "mine")
+                    delay(aMoment)
+                    phone.shownWhenSent shouldBe [setOf("a", "b")]
+                }
+            }
+
             test("that is so too if sending works again before fetching does") {
                 val phone = phone(clock = testCoroutineScheduler.timeSource.asClock(Instant.fromEpochMilliseconds(0)))
                 phone.verdict = SyncResult.Failure(Trouble)

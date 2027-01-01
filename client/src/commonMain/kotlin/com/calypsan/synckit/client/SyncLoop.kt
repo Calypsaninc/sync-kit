@@ -53,7 +53,11 @@ class SyncLoop(
         val number: Long,
         val request: Long,
         val result: SyncResult<Unit>,
-    )
+    ) {
+        /** Whether the server is out of reach going by this. Other trouble leaves that as it [was]. */
+        fun isCutOff(was: Boolean): Boolean =
+            result is SyncResult.Failure && (was || result.failure.meaning.isUnreached())
+    }
 
     /**
      * Keeps [person]'s copy up to date until it is cancelled. Start it once [Outbox.signedInAs] has been told who that is.
@@ -153,11 +157,11 @@ class SyncLoop(
                     wave.wasAnswered() -> false
 
                     // Nothing was tried, so only the pass can tell.
-                    else -> isCutOff && pass?.result is SyncResult.Failure
+                    else -> pass != null && pass.isCutOff(wasCutOff)
                 }
             isRetryDue = isCutOff || (isRetryDue && !ignoringWaits)
             // Only the first time, or the two would keep each other going while fetching works and sending doesn't.
-            if (isCutOff && !wasCutOff) {
+            if (wave.unanswered > 0 && !wasCutOff) {
                 awaitPass(ask())
                 continue
             }
