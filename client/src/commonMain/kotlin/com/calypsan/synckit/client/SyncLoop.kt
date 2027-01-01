@@ -8,6 +8,7 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.dropWhile
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.updateAndGet
@@ -45,6 +46,8 @@ class SyncLoop(
 
     private val requests = MutableStateFlow(0L)
 
+    private val live = LiveChanges(client, longestWait = every, look = { val _ = ask() })
+
     private val lastPass = MutableStateFlow<Pass?>(null)
 
     /** A pass that asked what changed, begun when there had been [request] requests. */
@@ -66,6 +69,9 @@ class SyncLoop(
      * read as soon as that happens. What didn't work is tried again after 5 seconds, then after longer and longer. Call
      * [syncNow] when a connection comes back, so that it doesn't wait for that.
      *
+     * If the server has a live connection to offer, its changes are here as they happen. The rest goes on as it would
+     * without one, so losing it does no harm.
+     *
      * An edit is sent as soon as it is made. At the start, and after the server could not be reached, what is new is
      * fetched first, unless that takes more than 10 seconds.
      */
@@ -78,7 +84,10 @@ class SyncLoop(
                         val _ = ask()
                     }
                 }
+                // What is left is from before, and may be somebody else's.
+                val _ = live.take()
                 val first = ask()
+                launch { live.listen(untilBack = ::awaitRecovery) }
                 launch { keepSending(first) }
                 keepUp(person)
             }
@@ -109,22 +118,44 @@ class SyncLoop(
                 lastPass.value = Pass(number = (lastPass.value?.number ?: 0) + 1, request = request, result = result)
                 answered = request
             }
+            // No limit to how long the waits get: the regular look at the server comes in between.
             wait = if (result is SyncResult.Failure) waitAfter(wait) else null
-            waitForNews(request, repairs, atMost = wait ?: Duration.INFINITE)
+            val _ =
+                withTimeoutOrNull(wait ?: Duration.INFINITE) {
+                    receiveUntilNews(person = person, request = request, repairs = repairs)
+                }
         }
     }
 
-    /** Waits until there is another request or repair than these. */
-    private suspend fun waitForNews(
+    /**
+     * Brings in live changes as they come, until there is another request or repair than these. If it is stopped halfway
+     * because a pass is due, that fetches what it had taken.
+     */
+    private suspend fun receiveUntilNews(
+        person: String,
         request: Long,
         repairs: Long,
-        atMost: Duration,
     ) {
-        val _ =
-            withTimeoutOrNull(atMost) {
-                combine(requests, outbox.newRepairs) { nowAsked, nowOwed -> nowAsked != request || nowOwed != repairs }
-                    .first { it }
+        while (true) {
+            val isNews =
+                combine(requests, outbox.newRepairs, live.arrived) { nowAsked, nowOwed, arrived ->
+                    (nowAsked != request || nowOwed != repairs).takeIf { it || arrived.isNotEmpty() }
+                }.filterNotNull().first()
+            if (isNews) return
+            val changes = live.take().groupBy { it.domain }
+            for (domain in domains) {
+                val own = changes[domain.key.name] ?: continue
+                val outcome = attempt { SyncResult.Success(client.receive(person, domain, own)) }
+                if (outcome is SyncResult.Failure) {
+                    val _ = ask()
+                }
             }
+        }
+    }
+
+    /** Waits until a pass has worked after one that didn't. */
+    private suspend fun awaitRecovery() {
+        val _ = lastPass.dropWhile { it?.result !is SyncResult.Failure }.first { it?.result is SyncResult.Success }
     }
 
     /** Asks for a pass. Only one that answers this request or a later one counts. */
@@ -187,9 +218,6 @@ class SyncLoop(
             is SyncResult.Failure -> null
         }
 
-    /** Doubles each time. The regular look at the server sees to it that no wait gets longer than that. */
-    private fun waitAfter(last: Duration?): Duration = if (last == null) FIRST_WAIT else last * 2
-
     /** Asks what changed and fetches it. Trouble with one domain doesn't hold up the others, but it is reported. */
     private suspend fun catchUp(person: String): SyncResult<Unit> {
         val changed =
@@ -208,7 +236,6 @@ class SyncLoop(
     }
 
     private companion object {
-        val FIRST_WAIT = 5.seconds
         val FETCHES_FIRST_FOR = 10.seconds
         val AFTER_QUEUE_TROUBLE = 1.minutes
     }
