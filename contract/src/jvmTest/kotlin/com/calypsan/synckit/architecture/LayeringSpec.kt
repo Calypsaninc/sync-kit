@@ -14,6 +14,9 @@ private val NOT_FOR_SHARED_CODE =
         "app.cash.sqldelight.",
     ]
 
+/** The modules that are about a database. */
+private val STORAGE_MODULES = ["client-room", "outbox-room", "room-sample"]
+
 private val JVM_ONLY = ["java.", "javax."]
 
 private val RAW_IO_DISPATCHER = Regex("""\bDispatchers\.IO\b""")
@@ -29,7 +32,7 @@ class LayeringSpec :
     FunSpec({
         test("only a storage module imports a platform, database, network or UI package") {
             scope("shared production code", atLeast = 10) {
-                it.sourceSet == "commonMain" && !it.path.startsWith("outbox-room")
+                it.sourceSet == "commonMain" && it.path.substringBefore("/src/") !in STORAGE_MODULES
             }.flatMap { file ->
                 file.imports.startingWithAny(NOT_FOR_SHARED_CODE + JVM_ONLY).map { "${file.path}: $it" }
             }.shouldBe([])

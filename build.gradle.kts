@@ -109,16 +109,25 @@ val everyHostChecks =
         ":client-testing:jvmTest",
         ":contract:jvmTest",
         ":outbox:jvmTest",
-        ":outbox-room-sample:jvmTest",
+        ":room-sample:jvmTest",
         ":outbox-testing:jvmTest",
     )
 
-val library = listOf(":client", ":client-testing", ":contract", ":outbox", ":outbox-room", ":outbox-testing")
-val tested = listOf(":client", ":client-testing", ":contract", ":outbox", ":outbox-room-sample", ":outbox-testing")
+val library =
+    listOf(
+        ":client",
+        ":client-room",
+        ":client-testing",
+        ":contract",
+        ":outbox",
+        ":outbox-room",
+        ":outbox-testing",
+    )
+val tested = listOf(":client", ":client-testing", ":contract", ":outbox", ":room-sample", ":outbox-testing")
 
 // The JVM lane can pass on code that is not common. These targets compile on every host.
 val everyHostCompiles =
-    (library + ":outbox-room-sample").flatMap { listOf("$it:compileKotlinIosArm64", "$it:compileKotlinLinuxArm64") } +
+    (library + ":room-sample").flatMap { listOf("$it:compileKotlinIosArm64", "$it:compileKotlinLinuxArm64") } +
         library.map { "$it:compileKotlinJs" }
 
 // tools/build-logic is an included build, so its suite is addressed through the composite-build API.
