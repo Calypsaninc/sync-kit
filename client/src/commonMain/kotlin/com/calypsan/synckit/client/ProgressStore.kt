@@ -55,6 +55,8 @@ data class Progress(
     val forgottenUpTo: Long = 0,
     /** When the copy was last known to be like the server's; null if it never was compared. To the millisecond. */
     val checkedAt: Instant? = null,
+    /** Whether the copy was found to be different from the server's, and has not been read from the beginning since. */
+    val isInDoubt: Boolean = false,
 )
 
 /** A row the server sent and this version of the app could not read or save. The device keeps what it had. */

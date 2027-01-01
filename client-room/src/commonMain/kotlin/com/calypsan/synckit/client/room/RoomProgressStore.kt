@@ -40,6 +40,7 @@ class RoomProgressStore(
             history = row.history,
             forgottenUpTo = row.forgottenUpTo,
             checkedAt = row.checkedAt?.let { Instant.fromEpochMilliseconds(it) },
+            isInDoubt = row.isInDoubt,
         )
     }
 
@@ -56,6 +57,7 @@ class RoomProgressStore(
                 history = progress.history,
                 forgottenUpTo = progress.forgottenUpTo,
                 checkedAt = progress.checkedAt?.toEpochMilliseconds(),
+                isInDoubt = progress.isInDoubt,
             ),
         )
     }

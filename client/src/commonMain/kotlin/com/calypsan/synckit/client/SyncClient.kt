@@ -121,7 +121,8 @@ class SyncClient(
 
     /**
      * Brings [person]'s copy of [domain] up to date, given the [changes] there are: with what is new, or from the
-     * beginning if the server was restored or has forgotten deletes the device may have missed.
+     * beginning if the server was restored, if it has forgotten deletes the device may have missed, or if the copy is in
+     * doubt.
      */
     internal suspend fun <T : SyncPayload> follow(
         person: String,
@@ -137,7 +138,7 @@ class SyncClient(
         } else {
             val history = changes.history ?: known.history
             val hasMissedDeletes = forgottenUpTo > maxOf(known.cursor, known.forgottenUpTo)
-            if (history != known.history || hasMissedDeletes) {
+            if (history != known.history || hasMissedDeletes || known.isInDoubt) {
                 // Saved only at the end, so that a reading that is cut short is begun again.
                 val start = known.copy(history = history, forgottenUpTo = forgottenUpTo)
                 return readAll(person, domain, start)
@@ -198,7 +199,12 @@ class SyncClient(
         val caughtUp = catchUp(person, domain)
         // If there was something new, that may have been the difference. The next comparison tells.
         val isExplained = caughtUp is SyncResult.Failure || progress(person, domain).cursor != cursor
-        return if (isExplained) caughtUp else readAll(person, domain)
+        if (isExplained) return caughtUp
+        // If the reading is cut short, a row it couldn't save may keep the next comparison from being made.
+        store.inTransaction {
+            store.saveProgress(person, domain.key.name, progress(person, domain).copy(isInDoubt = true))
+        }
+        return readAll(person, domain)
     }
 
     /**
@@ -265,7 +271,8 @@ class SyncClient(
                     }
                     removeMissing(person, domain, before.filterKeys { it !in arrived })
                 }
-                store.saveProgress(person, name, start.copy(cursor = result.value, checkedAt = clock.now()))
+                val end = start.copy(cursor = result.value, checkedAt = clock.now(), isInDoubt = false)
+                store.saveProgress(person, name, end)
             }
         }
         return result.withoutValue()

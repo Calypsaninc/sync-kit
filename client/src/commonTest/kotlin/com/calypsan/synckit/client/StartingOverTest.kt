@@ -1,5 +1,6 @@
 package com.calypsan.synckit.client
 
+import com.calypsan.synckit.contract.SyncDomainKey
 import com.calypsan.synckit.contract.SyncError
 import com.calypsan.synckit.contract.SyncResult
 import com.calypsan.synckit.outbox.EditKind
@@ -313,6 +314,38 @@ class StartingOverTest :
                     phone.server.answer = { null }
                     delay(3.minutes)
                     phone.shown().keys shouldBe setOf("a", "b", "c")
+                }
+            }
+
+            test("what it began to put right is finished later, also if a row couldn't be saved on the way") {
+                val phone = syncedPhone()
+                phone.server.isComparable = true
+                phone.table.rows.remove("c")
+                phone.table.refuses = setOf("a")
+                phone.server.answer = { since -> SyncResult.Failure(Offline).takeIf { since == 2L } }
+                phone.syncing { delay(1.days + 1.minutes) }
+                phone.passedOver().single().itemId shouldBe "a"
+                phone.shown().keys shouldBe setOf("a", "b")
+                phone.server.answer = { null }
+                phone.syncing {
+                    phone.shown().keys shouldBe setOf("a", "b", "c")
+                    phone.server.asked.clear()
+                    delay(1.hours)
+                    phone.startsOver() shouldBe 0
+                }
+            }
+
+            test("is made although there is trouble with another domain, which is still reported") {
+                val phone = syncedPhone()
+                val trouble = SyncError.NotFound("tags", "t1")
+                val tags = SyncDomain(SyncDomainKey("tags", Note.serializer()), MemoryTable())
+                phone.server.isComparable = true
+                phone.server.pullFailures["tags"] = trouble
+                phone.table.rows.remove("a")
+                phone.syncing(phone.loop([tags, phone.notes])) { loop ->
+                    delay(1.days + 1.hours)
+                    phone.shown().keys shouldBe setOf("a", "b", "c")
+                    loop.syncNow() shouldBe SyncResult.Failure(trouble)
                 }
             }
 

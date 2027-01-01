@@ -20,7 +20,13 @@ private const val BEFORE = "before"
 
 /** Progress like any other, with everything filled in, and the one after it. */
 private val PROGRESS =
-    Progress(cursor = 7, history = "first", forgottenUpTo = 3, checkedAt = Instant.fromEpochMilliseconds(1))
+    Progress(
+        cursor = 7,
+        history = "first",
+        forgottenUpTo = 3,
+        checkedAt = Instant.fromEpochMilliseconds(1),
+        isInDoubt = true,
+    )
 private val NEXT_PROGRESS = PROGRESS.copy(cursor = 8)
 
 private fun passedOver(

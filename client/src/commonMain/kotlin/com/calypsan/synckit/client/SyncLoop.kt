@@ -221,19 +221,25 @@ class SyncLoop(
             is SyncResult.Failure -> null
         }
 
-    /** Asks what changed and fetches it. Once everything is here, it is compared with the server's if that is due. */
+    /** Asks what changed and fetches it. Each domain that is then up to date is compared with the server's if that is due. */
     private suspend fun catchUp(person: String): SyncResult<Unit> {
         val changes =
             when (val answer = attempt { client.changes(person, domains) }) {
                 is SyncResult.Failure -> return answer
                 is SyncResult.Success -> answer.value
             }
-        val result = inEach(domains) { domain -> client.follow(person, domain, changes) }
-        if (result is SyncResult.Failure) return result
-        return when (val different = attempt { SyncResult.Success(client.differing(person, domains)) }) {
-            is SyncResult.Failure -> different
-            is SyncResult.Success -> inEach(different.value) { domain -> client.putRight(person, domain) }
-        }
+        val upToDate = mutableListOf<SyncDomain<*>>()
+        val result =
+            inEach(domains) { domain ->
+                client.follow(person, domain, changes).also { if (it is SyncResult.Success) upToDate += domain }
+            }
+        if (result is SyncResult.Failure && result.failure.meaning.isUnreached()) return result
+        val comparison =
+            when (val different = attempt { SyncResult.Success(client.differing(person, upToDate)) }) {
+                is SyncResult.Failure -> different
+                is SyncResult.Success -> inEach(different.value) { domain -> client.putRight(person, domain) }
+            }
+        return firstFailure(result, comparison)
     }
 
     /**

@@ -18,6 +18,7 @@ data class ProgressRow(
     val forgottenUpTo: Long,
     /** In milliseconds since 1970. */
     val checkedAt: Long?,
+    val isInDoubt: Boolean,
 )
 
 /** One row that was passed over, as stored. */

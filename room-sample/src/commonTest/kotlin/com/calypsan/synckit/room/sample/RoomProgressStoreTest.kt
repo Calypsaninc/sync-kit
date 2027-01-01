@@ -205,6 +205,7 @@ class RoomProgressStoreTest :
                     "CREATE TABLE `sync_progress` (" +
                         "`owner` TEXT NOT NULL, `domain` TEXT NOT NULL, `cursor` INTEGER NOT NULL, " +
                         "`history` TEXT, `forgottenUpTo` INTEGER NOT NULL, `checkedAt` INTEGER, " +
+                        "`isInDoubt` INTEGER NOT NULL, " +
                         "PRIMARY KEY(`owner`, `domain`))",
                 ]
             schema.of("sync_passed_over") shouldBe
