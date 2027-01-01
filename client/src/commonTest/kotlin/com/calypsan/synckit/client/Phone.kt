@@ -121,6 +121,9 @@ internal class FakeServer : SyncServer {
     /** A domain whose readings all fail. */
     var failsReading: String? = null
 
+    /** Why they fail. May throw, as an app's own code can. */
+    var readFailure: () -> SyncFailure = { Offline }
+
     /** Answers a reading in place of the server when it gives something. */
     var readAnswer: (ids: List<String>) -> SyncResult<SyncPage>? = { null }
 
@@ -146,7 +149,7 @@ internal class FakeServer : SyncServer {
         domain: String,
         ids: List<String>,
     ): SyncResult<SyncPage> {
-        if (domain == failsReading) return SyncResult.Failure(Offline)
+        if (domain == failsReading) return SyncResult.Failure(readFailure())
         read += ids
         val items = ids.mapNotNull { rows[it] }.map { [_, text] -> text }
         beforeReadArrives()

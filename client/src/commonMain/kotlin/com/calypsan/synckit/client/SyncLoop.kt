@@ -2,15 +2,10 @@ package com.calypsan.synckit.client
 
 import com.calypsan.synckit.contract.FailureMeaning
 import com.calypsan.synckit.contract.SyncError
-import com.calypsan.synckit.contract.SyncFailure
 import com.calypsan.synckit.contract.SyncResult
 import com.calypsan.synckit.outbox.Outbox
-import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.coroutineScope
-import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.filterNotNull
@@ -136,25 +131,6 @@ class SyncLoop(
         }
         return result
     }
-
-    /** What [ask] comes to. An exception in the app's own code ends neither the loop nor the app. */
-    private suspend fun <T> attempt(ask: suspend () -> SyncResult<T>): SyncResult<T> =
-        try {
-            ask()
-        } catch (e: TimeoutCancellationException) {
-            // The connection's own timeout, unless it is the loop that is being stopped.
-            currentCoroutineContext().ensureActive()
-            SyncResult.Failure(Thrown(e.name(), FailureMeaning.NO_ANSWER))
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            SyncResult.Failure(Thrown(e.name(), FailureMeaning.SERVER_TROUBLE))
-        }
-
-    private data class Thrown(
-        override val code: String,
-        override val meaning: FailureMeaning,
-    ) : SyncFailure
 
     private companion object {
         val FIRST_WAIT = 5.seconds

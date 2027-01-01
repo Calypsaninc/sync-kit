@@ -1,6 +1,7 @@
 package com.calypsan.synckit.client
 
 import com.calypsan.synckit.contract.FailureMeaning
+import com.calypsan.synckit.contract.SyncError
 import com.calypsan.synckit.contract.SyncFailure
 import com.calypsan.synckit.contract.SyncPage
 import com.calypsan.synckit.contract.SyncPayload
@@ -114,7 +115,7 @@ class SyncClient(
      * [domains] are all the app has, because a repair that concerns none of them is taken to be done.
      *
      * Trouble with one domain doesn't keep the others from being read. Returns the first failure; what it concerned is
-     * read the next time.
+     * read the next time. That a server doesn't have a domain is not one.
      */
     suspend fun readAgain(
         person: String,
@@ -124,11 +125,13 @@ class SyncClient(
         val due = outbox.repairs(person).filter { it.item !in unsent }.toSet()
         val failures =
             domains.mapNotNull { domain ->
-                (readDue(person, domain, due) as? SyncResult.Failure)?.let { domain to it }
+                (attempt { readDue(person, domain, due) } as? SyncResult.Failure)?.let { domain to it }
             }
         val isDone = { repair: Repair -> failures.all { [domain, _] -> domain.rowsOf(repair.item).isEmpty() } }
         for (repair in due.filter(isDone)) outbox.settle(repair)
-        return failures.firstOrNull()?.second ?: SyncResult.Success(Unit)
+        // A server that doesn't have the domain is no trouble. It may have it one day, so the repair stays.
+        val troubles = failures.map { [_, failure] -> failure }.filter { it.failure !is SyncError.UnknownDomain }
+        return troubles.firstOrNull() ?: SyncResult.Success(Unit)
     }
 
     /** Reads the rows of [domain] that the repairs in [due] are about, and those an earlier version passed over. */
@@ -370,6 +373,3 @@ private fun SyncResult<*>.withoutValue(): SyncResult<Unit> =
         is SyncResult.Failure -> this
         is SyncResult.Success -> SyncResult.Success(Unit)
     }
-
-/** The kind of error. Never its message, which may quote what somebody wrote. */
-internal fun Exception.name(): String = this::class.simpleName ?: "Exception"

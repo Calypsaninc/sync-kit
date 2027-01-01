@@ -256,6 +256,33 @@ class SyncLoopTest :
             }
         }
 
+        context("items that are owed a reading, in an app with more than one domain") {
+            test("one in a domain this server doesn't have is no trouble, and stays owed") {
+                val phone = phone()
+                phone.edit("a", "mine")
+                phone.send()
+                phone.server.failsReading = "notes"
+                phone.server.readFailure = { SyncError.UnknownDomain("notes") }
+                phone.syncing { loop ->
+                    loop.syncNow() shouldBe done
+                    phone.owed() shouldBe ["a"]
+                }
+            }
+
+            test("an exception about one domain doesn't keep the others' items from being read") {
+                val phone = phone()
+                val labels = SyncDomain(SyncDomainKey("labels", Note.serializer()), MemoryTable()) { setOf(it.id) }
+                phone.edit("a", "mine")
+                phone.send()
+                phone.server.has(Note("a", 1, "theirs"))
+                phone.server.failsReading = "labels"
+                phone.server.readFailure = { error("something Ann wrote") }
+                phone.syncing(phone.loop([labels, phone.notes])) {
+                    phone.server.read shouldBe [["a"]]
+                }
+            }
+        }
+
         context("when it doesn't work") {
             test("it tries again by itself, after longer and longer waits, and then stops trying") {
                 val phone = phone()
