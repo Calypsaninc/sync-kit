@@ -28,7 +28,8 @@ import kotlinx.serialization.json.contentOrNull
  *   others that belong to it.
  * - Something the person made and the server refused stays until the person lets it go.
  *
- * Bring one domain up to date at a time: nothing here waits for another call to finish.
+ * Bring one domain up to date at a time: nothing here waits for another call to finish. A [SyncLoop] sees to that, and
+ * to when each of these is called.
  */
 class SyncClient(
     private val server: SyncServer,
@@ -40,6 +41,18 @@ class SyncClient(
     /** How many rows to ask for at once. The server must be willing to give that many. */
     private val pageSize: Int = 100,
 ) {
+    /** Those of [domains] in which the server has something newer than [person]'s copy. */
+    internal suspend fun changed(
+        person: String,
+        domains: List<SyncDomain<*>>,
+    ): SyncResult<List<SyncDomain<*>>> {
+        val cursors = domains.associate { it.key.name to store.cursor(person, it.key.name) }
+        return when (val answer = server.changes(cursors)) {
+            is SyncResult.Failure -> answer
+            is SyncResult.Success -> SyncResult.Success(domains.filter { it.key.name in answer.value })
+        }
+    }
+
     /**
      * Brings [person]'s copy of [domain] up to date with everything that changed since the last time. If it fails halfway,
      * the pages that arrived are kept, and the next call goes on from there.
@@ -359,4 +372,4 @@ private fun SyncResult<*>.withoutValue(): SyncResult<Unit> =
     }
 
 /** The kind of error. Never its message, which may quote what somebody wrote. */
-private fun Exception.name(): String = this::class.simpleName ?: "Exception"
+internal fun Exception.name(): String = this::class.simpleName ?: "Exception"
