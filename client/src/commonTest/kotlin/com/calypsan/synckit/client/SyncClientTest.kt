@@ -527,6 +527,30 @@ class SyncClientTest :
                 phone.owed() shouldBe ["a"]
             }
 
+            test("stopped while the answer is on its way, the item is still owed, and the next try works") {
+                val phone = phone()
+                phone.edit("a", "mine")
+                phone.send()
+                phone.server.has(Note("a", 1, "theirs"))
+                val asked = CompletableDeferred<Unit>()
+                phone.server.beforeReadArrives = {
+                    asked.complete(Unit)
+                    awaitCancellation()
+                }
+                coroutineScope {
+                    val reading = launch { phone.readAgain() }
+                    asked.await()
+                    reading.cancelAndJoin()
+                }
+                phone.owed() shouldBe ["a"]
+                phone.passedOver().shouldBeEmpty()
+                phone.shown() shouldBe mapOf("a" to "mine")
+                phone.server.beforeReadArrives = {}
+                phone.readAgain() shouldBe done
+                phone.shown() shouldBe mapOf("a" to "theirs")
+                phone.owed().shouldBeEmpty()
+            }
+
             test("trouble with one domain doesn't hold up the others") {
                 val phone = phone()
                 val broken =
