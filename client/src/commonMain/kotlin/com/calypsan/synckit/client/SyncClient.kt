@@ -6,6 +6,7 @@ import com.calypsan.synckit.contract.SyncPage
 import com.calypsan.synckit.contract.SyncPayload
 import com.calypsan.synckit.contract.SyncResult
 import com.calypsan.synckit.outbox.Outbox
+import com.calypsan.synckit.outbox.Repair
 import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.descriptors.SerialDescriptor
 import kotlinx.serialization.descriptors.elementNames
@@ -21,9 +22,11 @@ import kotlinx.serialization.json.contentOrNull
  *   saved, left alone for a reason below, or noted as [PassedOver].
  * - A row this version of the app can't read or save is noted, and the rest goes on.
  * - An older revision never replaces a newer one.
- * - A row with an unsent edit is left alone, deletes included. The outbox asks for it to be read again once the edit is
- *   over.
- * - A row is removed for being absent only after everything was read, and never together with others that belong to it.
+ * - A row with an unsent edit is left alone, deletes included. Once the edit is over, the row is left to [readAgain]: a
+ *   page may have been on its way since before the server had the edit.
+ * - A row is removed for being absent only if the server was asked for it, or for everything, and never together with
+ *   others that belong to it.
+ * - Something the person made and the server refused stays until the person lets it go.
  *
  * Bring one domain up to date at a time: nothing here waits for another call to finish.
  */
@@ -34,7 +37,7 @@ class SyncClient(
     private val json: Json,
     /** The version of the app, noted with each row it has to pass over. */
     private val appVersion: String,
-    /** How many rows to ask for at once. */
+    /** How many rows to ask for at once. The server must be willing to give that many. */
     private val pageSize: Int = 100,
 ) {
     /**
@@ -49,8 +52,9 @@ class SyncClient(
         val result =
             forEachPage(name, since = store.cursor(person, name)) { rows, cursor ->
                 store.inTransaction {
+                    val kept = keptRows(person, domain)
                     for (row in rows) {
-                        val _ = take(person, domain, row)
+                        val _ = take(person = person, domain = domain, text = row, kept = kept)
                     }
                     store.saveCursor(person, name, cursor)
                 }
@@ -74,7 +78,10 @@ class SyncClient(
         val arrived = mutableSetOf<String?>()
         val result =
             forEachPage(name, since = 0) { rows, _ ->
-                store.inTransaction { rows.mapTo(arrived) { take(person, domain, it) } }
+                store.inTransaction {
+                    val kept = keptRows(person, domain)
+                    rows.mapTo(arrived) { take(person = person, domain = domain, text = it, kept = kept) }
+                }
             }
         if (result is SyncResult.Success) {
             store.inTransaction {
@@ -88,6 +95,72 @@ class SyncClient(
         }
         return result.withoutValue()
     }
+
+    /**
+     * Reads single items again: those whose edit is over, and those an earlier version of the app had to pass over.
+     * [domains] are all the app has, because a repair that concerns none of them is taken to be done.
+     *
+     * Trouble with one domain doesn't keep the others from being read. Returns the first failure; what it concerned is
+     * read the next time.
+     */
+    suspend fun readAgain(
+        person: String,
+        domains: List<SyncDomain<*>>,
+    ): SyncResult<Unit> {
+        val unsent = outbox.unsentItems(person)
+        val due = outbox.repairs(person).filter { it.item !in unsent }.toSet()
+        val failures =
+            domains.mapNotNull { domain ->
+                (readDue(person, domain, due) as? SyncResult.Failure)?.let { domain to it }
+            }
+        val isDone = { repair: Repair -> failures.all { [domain, _] -> domain.rowsOf(repair.item).isEmpty() } }
+        for (repair in due.filter(isDone)) outbox.settle(repair)
+        return failures.firstOrNull()?.second ?: SyncResult.Success(Unit)
+    }
+
+    /** Reads the rows of [domain] that the repairs in [due] are about, and those an earlier version passed over. */
+    private suspend fun <T : SyncPayload> readDue(
+        person: String,
+        domain: SyncDomain<T>,
+        due: Set<Repair>,
+    ): SyncResult<Unit> {
+        val name = domain.key.name
+        if (null in passedOverEarlier(person, name)) {
+            val all = readAll(person, domain)
+            if (all is SyncResult.Failure) return all
+        }
+        val waiting = keptRows(person, domain, answered = due).always
+        val retried = passedOverEarlier(person, name).filterNotNull().filter { it !in waiting }
+        val ids = due.flatMap { domain.rowsOf(it.item) } + retried
+        for (asked in ids.distinct().chunked(pageSize)) {
+            val page =
+                when (val answer = server.read(name, asked)) {
+                    is SyncResult.Failure -> return answer
+                    is SyncResult.Success -> answer.value
+                }
+            if (page.hasMore) return SyncResult.Failure(AnswerCutShort)
+            store.inTransaction {
+                val kept = keptRows(person, domain, answered = due)
+                val arrived =
+                    page.items.map { take(person = person, domain = domain, text = it, kept = kept) }.toSet()
+                for (id in asked.filter { it !in arrived }) {
+                    if (null in arrived) {
+                        // It may be the row without a readable id.
+                        passOver(person = person, domain = domain, id = id, error = NOT_IDENTIFIED)
+                    } else {
+                        removeGone(person = person, domain = domain, id = id, kept = kept)
+                    }
+                }
+            }
+        }
+        return SyncResult.Success(Unit)
+    }
+
+    /** The ids of the rows another version of the app could not use; null for one without a readable id. */
+    private suspend fun passedOverEarlier(
+        person: String,
+        domain: String,
+    ): List<String?> = store.passedOver(person, domain).filter { it.appVersion != appVersion }.map { it.itemId }
 
     /**
      * Asks for everything in [domain] above [since], and gives [onPage] each page's rows and the cursor behind them.
@@ -112,11 +185,15 @@ class SyncClient(
         }
     }
 
-    /** Brings one row to the device, unless what is there has to stay. Returns the row's id, or null if it can't be read. */
+    /**
+     * Brings one row to the device, unless what is there is newer or among the [kept]. Returns the row's id, or null if it
+     * can't be read.
+     */
     private suspend fun <T : SyncPayload> take(
         person: String,
         domain: SyncDomain<T>,
         text: String,
+        kept: KeptRows,
     ): String? {
         val row =
             try {
@@ -125,16 +202,33 @@ class SyncClient(
                 throw e
             } catch (e: Exception) {
                 val id = idIn(text, domain.key.serializer.descriptor)
-                passOver(person = person, domain = domain, id = id, cause = e)
+                passOver(person = person, domain = domain, id = id, error = e.name())
                 return id
             }
         val isOld = (domain.table.revisionOf(row.id) ?: 0) > row.revision
-        if (!isOld && !hasUnsentEdit(person, domain, row.id)) {
-            write(person, domain, row.id) {
-                if (row.deletedAt == null) domain.table.save(row) else domain.table.remove(row.id)
-            }
+        when {
+            isOld || row.id in kept.always -> Unit
+            row.deletedAt == null -> write(person, domain, row.id) { domain.table.save(row) }
+            else -> removeGone(person = person, domain = domain, id = row.id, kept = kept)
         }
         return row.id
+    }
+
+    /** Removes the row called [id], which the server doesn't have, unless it is among the [kept]. */
+    private suspend fun removeGone(
+        person: String,
+        domain: SyncDomain<*>,
+        id: String,
+        kept: KeptRows,
+    ) {
+        when {
+            id in kept.always -> Unit
+
+            // The server's answer has been dealt with: the row may be nowhere but here.
+            id in kept.ifUnconfirmed && domain.table.revisionOf(id) == 0L -> forget(person, domain, id)
+
+            else -> write(person, domain, id) { domain.table.remove(id) }
+        }
     }
 
     /** Removes those of [missing], ids with the revision they had, that are still as they were. */
@@ -143,19 +237,38 @@ class SyncClient(
         domain: SyncDomain<*>,
         missing: Map<String, Long>,
     ) {
+        val kept = keptRows(person, domain)
         for ([id, revision] in missing) {
             val isConfirmed = revision > 0
-            if (isConfirmed && domain.table.revisionOf(id) == revision && !hasUnsentEdit(person, domain, id)) {
+            if (isConfirmed && domain.table.revisionOf(id) == revision && id !in kept.always) {
                 write(person, domain, id) { domain.table.remove(id) }
             }
         }
     }
 
-    private suspend fun hasUnsentEdit(
+    /** The rows of one domain that have to stay as they are. */
+    private data class KeptRows(
+        /** Those with an unsent edit, and those owed a new reading. */
+        val always: Set<String>,
+        /** Those the person may have made and the server did not take. They stay if it has never confirmed them. */
+        val ifUnconfirmed: Set<String>,
+    )
+
+    /**
+     * Which rows of [domain] have to stay. The repairs in [answered] don't count, because they are being dealt with. Ask in
+     * the transaction that writes, or an edit could come in between.
+     */
+    private suspend fun keptRows(
         person: String,
         domain: SyncDomain<*>,
-        id: String,
-    ): Boolean = domain.editsOf(id).any { outbox.isWaiting(person, it) }
+        answered: Set<Repair> = emptySet(),
+    ): KeptRows {
+        val owed = outbox.repairs(person).filter { it !in answered }.map { it.item }
+        return KeptRows(
+            always = (outbox.unsentItems(person) + owed).flatMap(domain.rowsOf).toSet(),
+            ifUnconfirmed = outbox.givenUpNewItems(person).flatMap(domain.rowsOf).toSet(),
+        )
+    }
 
     /** Runs [change] on the row called [id]. If that fails, whatever it wrote is undone and the row is noted. */
     private suspend fun write(
@@ -169,24 +282,31 @@ class SyncClient(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            passOver(person = person, domain = domain, id = id, cause = e)
+            passOver(person = person, domain = domain, id = id, error = e.name())
             return
         }
-        store.deletePassedOver(person, domain.key.name, id)
+        forget(person, domain, id)
     }
+
+    /** Drops the note about the row called [id], if there is one. */
+    private suspend fun forget(
+        person: String,
+        domain: SyncDomain<*>,
+        id: String,
+    ) = store.deletePassedOver(person, domain.key.name, id)
 
     private suspend fun passOver(
         person: String,
         domain: SyncDomain<*>,
         id: String?,
-        cause: Exception,
+        error: String,
     ) = store.savePassedOver(
         PassedOver(
             owner = person,
             domain = domain.key.name,
             itemId = id,
             appVersion = appVersion,
-            error = cause::class.simpleName ?: "Exception",
+            error = error,
         ),
     )
 
@@ -208,9 +328,20 @@ class SyncClient(
         return ((element as? JsonObject)?.get("id") as? JsonPrimitive)?.contentOrNull
     }
 
+    private companion object {
+        /** Noted for a row that was asked for and may be the one that came without a readable id. */
+        const val NOT_IDENTIFIED = "NotIdentified"
+    }
+
     /** A server that says there is more but never moves on would be asked forever. */
     private object PageLeadsNowhere : SyncFailure {
         override val code: String get() = "SYNC_PAGE_LEADS_NOWHERE"
+        override val meaning: FailureMeaning get() = FailureMeaning.UNREADABLE_ANSWER
+    }
+
+    /** The rows left out would read as rows that are gone. */
+    private object AnswerCutShort : SyncFailure {
+        override val code: String get() = "SYNC_ANSWER_CUT_SHORT"
         override val meaning: FailureMeaning get() = FailureMeaning.UNREADABLE_ANSWER
     }
 }
@@ -226,3 +357,6 @@ private fun SyncResult<*>.withoutValue(): SyncResult<Unit> =
         is SyncResult.Failure -> this
         is SyncResult.Success -> SyncResult.Success(Unit)
     }
+
+/** The kind of error. Never its message, which may quote what somebody wrote. */
+private fun Exception.name(): String = this::class.simpleName ?: "Exception"

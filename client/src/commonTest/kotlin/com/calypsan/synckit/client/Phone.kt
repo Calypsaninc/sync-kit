@@ -109,6 +109,29 @@ internal class FakeServer : SyncServer {
         val _ = rows.remove(key)
     }
 
+    /** The ids each reading asked for. */
+    val read = mutableListOf<List<String>>()
+
+    /** Runs before a reading is answered, but after the server has looked. */
+    var beforeReadArrives: suspend () -> Unit = {}
+
+    /** A domain whose readings all fail. */
+    var failsReading: String? = null
+
+    /** Answers a reading in place of the server when it gives something. */
+    var readAnswer: (ids: List<String>) -> SyncResult<SyncPage>? = { null }
+
+    override suspend fun read(
+        domain: String,
+        ids: List<String>,
+    ): SyncResult<SyncPage> {
+        if (domain == failsReading) return SyncResult.Failure(Offline)
+        read += ids
+        val items = ids.mapNotNull { rows[it] }.map { [_, text] -> text }
+        beforeReadArrives()
+        return readAnswer(ids) ?: SyncResult.Success(SyncPage(domain, items, nextCursor = null, hasMore = false))
+    }
+
     override suspend fun pull(
         domain: String,
         since: Long,
@@ -160,17 +183,28 @@ internal class Phone(
 
     suspend fun readAll() = client.readAll("ann", notes)
 
+    suspend fun readAgain(domain: SyncDomain<Note> = notes) = client.readAgain("ann", [domain])
+
+    /** Another version of the app on the same phone. */
+    fun updated(appVersion: String) = SyncClient(server, store, outbox, Json, appVersion, pageSize = 2)
+
+    suspend fun owed() = outbox.repairs("ann").map { it.item.id }
+
+    /** Sends what is waiting, and the server says [verdict]. */
+    suspend fun send(verdict: SyncResult<Unit> = SyncResult.Success(Unit)) {
+        this.verdict = verdict
+        val _ = outbox.sendWave()
+    }
+
     /** Ann changes a note, or makes one, without the server knowing yet. */
     suspend fun edit(
         id: String,
         text: String,
         kind: EditKind = EditKind.UPDATE,
-    ) {
-        val _ =
-            outbox.edit("ann", channel, id, text, kind) {
-                table.rows[id] = Note(id, table.rows[id]?.revision ?: 0, text)
-            }
-    }
+    ): String =
+        outbox.edit("ann", channel, id, text, kind) {
+            table.rows[id] = Note(id, table.rows[id]?.revision ?: 0, text)
+        }
 
     /** What Ann sees: each note's text by id. */
     fun shown(): Map<String, String> = table.rows.mapValues { it.value.text }

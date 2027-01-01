@@ -143,7 +143,7 @@ class DeleteAndTakeBackTest :
                 device.addEntry()
                 device.delete("list") shouldBe null
                 device.queued().shouldBeEmpty()
-                device.outbox.repairs().map { it.item } shouldBe [ItemRef("notes", "entry")]
+                device.outbox.repairs("ann").map { it.item } shouldBe [ItemRef("notes", "entry")]
             }
 
             test("the same goes for a creation the server refused") {
@@ -199,7 +199,7 @@ class DeleteAndTakeBackTest :
                 val wave = device.whileSending(FailureMeaning.REFUSED) { device.delete("list").shouldNotBeNull() }
                 wave shouldBe Wave(stillWaiting = 1)
                 device.store.edits("ann", EditState.GIVEN_UP).shouldBeEmpty()
-                device.outbox.repairs().shouldBeEmpty()
+                device.outbox.repairs("ann").shouldBeEmpty()
                 device.sendAll()
                 device.sent shouldBe ["\"list\"", "\"delete list\""]
                 device.queued().shouldBeEmpty()
@@ -278,7 +278,7 @@ class DeleteAndTakeBackTest :
                 undone.isCompleted shouldBe true
                 device.queued().shouldBeEmpty()
                 device.outbox
-                    .repairs()
+                    .repairs("ann")
                     .map { it.item }
                     .toSet() shouldBe setOf(list, ItemRef("notes", "entry"))
             }

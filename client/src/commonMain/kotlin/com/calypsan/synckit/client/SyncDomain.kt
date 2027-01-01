@@ -15,10 +15,12 @@ class SyncDomain<T : SyncPayload>(
     /** Where the device keeps its copy. */
     val table: MirrorTable<T>,
     /**
-     * The items whose edits change the row with this id. While one of them is unsent, the row is left alone. Normally
-     * that is the item of the same id on the channel of the same name.
+     * The ids of the rows an edit of this item changes. While the edit is unsent they are left alone, and once it is over
+     * they are read again. Normally that is the row of the same id, if the channel has the same name.
      */
-    val editsOf: (id: String) -> Set<ItemRef> = { id -> setOf(ItemRef(key.name, id)) },
+    val rowsOf: (
+        item: ItemRef,
+    ) -> Set<String> = { item -> if (item.channel == key.name) setOf(item.id) else emptySet() },
 )
 
 /**

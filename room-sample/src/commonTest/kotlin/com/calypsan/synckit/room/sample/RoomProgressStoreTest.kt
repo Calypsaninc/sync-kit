@@ -65,19 +65,36 @@ private class SampleApp(
     val progress = RoomProgressStore(database, database.progress())
     private val rows = ["a", "b", "c"].mapIndexed { at, id -> SentNote(id, at + 1L, "theirs") }
     private val server =
-        SyncServer { domain, since, limit ->
-            val newer = rows.filter { it.revision > since }
-            val page = newer.take(limit)
-            SyncResult.Success(
-                SyncPage(
-                    domain = domain,
-                    items = page.map { Json.encodeToString(it) },
-                    nextCursor = page.lastOrNull()?.revision,
-                    hasMore = newer.size > limit,
-                ),
-            )
+        object : SyncServer {
+            override suspend fun pull(
+                domain: String,
+                since: Long,
+                limit: Int,
+            ): SyncResult<SyncPage> {
+                val newer = rows.filter { it.revision > since }
+                return answer(domain, newer.take(limit), hasMore = newer.size > limit)
+            }
+
+            override suspend fun read(
+                domain: String,
+                ids: List<String>,
+            ): SyncResult<SyncPage> = answer(domain, rows.filter { it.id in ids }, hasMore = false)
         }
-    private val outbox =
+
+    private fun answer(
+        domain: String,
+        page: List<SentNote>,
+        hasMore: Boolean,
+    ) = SyncResult.Success(
+        SyncPage(
+            domain = domain,
+            items = page.map { Json.encodeToString(it) },
+            nextCursor = page.lastOrNull()?.revision,
+            hasMore = hasMore,
+        ),
+    )
+
+    val outbox =
         Outbox(
             store = RoomOutboxStore(database, database.outbox()),
             channels = [edits],
@@ -91,6 +108,8 @@ private class SampleApp(
         SyncDomain(SyncDomainKey("notes", SentNote.serializer()), NoteTable(database.notes(), afterSaving))
 
     suspend fun catchUp() = client.catchUp("ann", notes)
+
+    suspend fun readAgain() = client.readAgain("ann", [notes])
 
     suspend fun edit(id: String) = outbox.edit("ann", edits, id, "mine", EditKind.UPSERT) { database.notes().save(Note(id, "mine")) }
 
@@ -130,6 +149,19 @@ class RoomProgressStoreTest :
             database.outbox().find(id) shouldBe queued
             app.shown() shouldBe ["a: theirs", "b: mine", "c: theirs"]
             app.progress.cursor("ann", "notes") shouldBe 3
+        }
+
+        test("once the edit is accepted, its item is read again") {
+            val app = SampleApp(open())
+            app.outbox.signedInAs("ann")
+            val _ = app.edit("b")
+            app.catchUp() shouldBe SyncResult.Success(Unit)
+            app.outbox
+                .sendWave()
+                .sent.size shouldBe 1
+            app.readAgain() shouldBe SyncResult.Success(Unit)
+            app.shown() shouldBe ["a: theirs", "b: theirs", "c: theirs"]
+            app.outbox.repairs("ann") shouldBe []
         }
 
         test("what a row wrote before it failed is undone, and the rest of its page is kept") {

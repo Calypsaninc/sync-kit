@@ -257,7 +257,7 @@ class OutboxTest :
                 val id = device.edit("hello")
                 device.answer = { throw CancellationException("stopped") }
                 shouldThrow<CancellationException> { device.outbox.sendWave() }
-                device.outbox.isWaiting("ann", n1) shouldBe true
+                (n1 in device.outbox.unsentItems("ann")) shouldBe true
                 device.outbox
                     .waiting()
                     .first()
@@ -317,7 +317,7 @@ class OutboxTest :
                 val id = device.edit("pay", kind = EditKind.CREATE, channel = payments)
                 val item = ItemRef("payments", "n1")
                 device.answer = {
-                    device.outbox.isWaiting("ann", item) shouldBe true
+                    (item in device.outbox.unsentItems("ann")) shouldBe true
                     throw CancellationException("the app was closed")
                 }
                 shouldThrow<CancellationException> { device.outbox.sendWave() }
@@ -328,7 +328,7 @@ class OutboxTest :
                 restarted.sent shouldBe []
                 restarted.stored(id).mayHaveLanded shouldBe true
                 restarted.stored(id).lastError shouldBe "SEND_INTERRUPTED"
-                restarted.outbox.repairs().map { it.item } shouldBe [item]
+                restarted.outbox.repairs("ann").map { it.item } shouldBe [item]
                 restarted.outbox.newRepairs.value shouldBe before + 1
 
                 restarted.outbox.retry(id)
@@ -371,7 +371,7 @@ class OutboxTest :
                     given.state shouldBe EditState.GIVEN_UP
                     given.lastError shouldBe meaning.name
                     given.mayHaveLanded shouldBe meaning.mayHaveLanded
-                    device.outbox.repairs().map { it.item } shouldBe [n1]
+                    device.outbox.repairs("ann").map { it.item } shouldBe [n1]
                     device.outbox.newRepairs.value shouldBe before + 1
                 }
             }
@@ -382,12 +382,12 @@ class OutboxTest :
                 device.answer = { failing(FailureMeaning.SERVER_TROUBLE) }
                 for (wait in [2.seconds, 10.seconds, 1.minutes, 5.minutes, 30.minutes]) {
                     device.outbox.sendWave() shouldBe Wave(troubled = 1, stillWaiting = 1, retryIn = wait)
-                    device.outbox.repairs() shouldBe []
+                    device.outbox.repairs("ann") shouldBe []
                     device.now += wait
                 }
                 device.outbox.sendWave() shouldBe Wave(givenUp = 1)
                 device.stored(id).state shouldBe EditState.GIVEN_UP
-                device.outbox.repairs().size shouldBe 1
+                device.outbox.repairs("ann").size shouldBe 1
             }
 
             test("a sender that throws counts as server trouble, and the others still go") {
@@ -558,18 +558,18 @@ class OutboxTest :
                 val id = device.edit("hello")
                 device.outbox.dismiss(id)
                 device.store.find(id) shouldBe null
-                device.outbox.repairs().map { it.item } shouldBe [n1]
+                device.outbox.repairs("ann").map { it.item } shouldBe [n1]
             }
 
             test("a repair settled late leaves the newer one") {
                 val device = device()
                 device.outbox.dismiss(device.edit("one"))
-                val older = device.outbox.repairs().single()
+                val older = device.outbox.repairs("ann").single()
                 device.outbox.dismiss(device.edit("two"))
                 device.outbox.settle(older)
-                val newer = device.outbox.repairs().single()
+                val newer = device.outbox.repairs("ann").single()
                 device.outbox.settle(newer)
-                device.outbox.repairs() shouldBe []
+                device.outbox.repairs("ann") shouldBe []
             }
 
             test("an accepted edit owes its item a repair, even if the wave is stopped right after") {
@@ -579,7 +579,7 @@ class OutboxTest :
                 val before = device.outbox.newRepairs.value
                 device.answer = { if (it.item.id == "b") throw CancellationException("stopped") else accepted }
                 shouldThrow<CancellationException> { device.outbox.sendWave() }
-                device.outbox.repairs().map { it.item } shouldBe [ItemRef("notes", "a")]
+                device.outbox.repairs("ann").map { it.item } shouldBe [ItemRef("notes", "a")]
                 device.outbox.newRepairs.value shouldBe before + 1
             }
 
@@ -613,11 +613,24 @@ class OutboxTest :
             test("the server's version may replace the item once no edit of it is waiting") {
                 val device = device()
                 device.edit("hello")
-                device.outbox.isWaiting("ann", n1) shouldBe true
-                device.outbox.isWaiting("ann", ItemRef("notes", "n2")) shouldBe false
+                (n1 in device.outbox.unsentItems("ann")) shouldBe true
+                (ItemRef("notes", "n2") in device.outbox.unsentItems("ann")) shouldBe false
                 device.answer = { failing(FailureMeaning.REFUSED) }
                 val _ = device.outbox.sendWave()
-                device.outbox.isWaiting("ann", n1) shouldBe false
+                (n1 in device.outbox.unsentItems("ann")) shouldBe false
+            }
+
+            test("the items it may have made are known, and only those") {
+                val device = device()
+                for ([at, kind] in EditKind.entries.filter { it != EditKind.DELETE }.withIndex()) {
+                    device.edit("hello", item = "n$at", kind = kind)
+                }
+                device.outbox.givenUpNewItems("ann") shouldBe emptySet()
+                device.answer = { failing(FailureMeaning.REFUSED) }
+                val _ = device.outbox.sendWave()
+                // The one in the middle was only changed.
+                device.outbox.givenUpNewItems("ann") shouldBe setOf(ItemRef("notes", "n0"), ItemRef("notes", "n2"))
+                device.outbox.givenUpNewItems("bea") shouldBe emptySet()
             }
 
             test("one that may have been meant to make its item is never forgotten by itself") {
