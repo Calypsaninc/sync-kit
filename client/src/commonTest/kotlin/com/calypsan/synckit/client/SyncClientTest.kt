@@ -566,7 +566,7 @@ class SyncClientTest :
                 phone.owed() shouldBe ["a"]
             }
 
-            test("if a row comes back without a readable id, nothing is removed") {
+            test("if a row comes back without a readable id, nothing is removed, and what was asked for is noted") {
                 val phone = phone()
                 phone.table.rows["a"] = Note("a", 1, "A")
                 phone.edit("a", "mine")
@@ -574,7 +574,7 @@ class SyncClientTest :
                 phone.server.hasText("a", 2, GIBBERISH)
                 phone.readAgain() shouldBe done
                 phone.shown() shouldBe mapOf("a" to "mine")
-                phone.passedOver().map { it.itemId } shouldBe [null]
+                phone.passedOver().map { it.itemId } shouldBe [null, "a"]
             }
         }
 
@@ -626,6 +626,34 @@ class SyncClientTest :
                 phone.updated("2.0").readAgain("ann", [phone.notes]) shouldBe done
                 phone.shown() shouldBe mapOf("a" to "A", "b" to "B")
                 phone.server.read.shouldBeEmpty()
+            }
+
+            test("an item whose answer had no readable id is asked for again by name, and goes if it is gone") {
+                val phone = phone()
+                phone.edit("a", "mine", EditKind.CREATE)
+                phone.send()
+                phone.server.hasText("a", 1, GIBBERISH)
+                phone.readAgain() shouldBe done
+                phone.shown() shouldBe mapOf("a" to "mine")
+                phone.server.forgets("a")
+                phone.updated("2.0").readAgain("ann", [phone.notes]) shouldBe done
+                phone.shown().shouldBeEmpty()
+                phone.passedOver().shouldBeEmpty()
+            }
+
+            test("one with an unsent edit is not asked for until that is over") {
+                val phone = phone()
+                phone.server.hasText("a", 1, unreadable("a"))
+                phone.catchUp()
+                phone.edit("a", "mine")
+                phone.server.has(Note("a", 1, "theirs"))
+                val updated = phone.updated("2.0")
+                updated.readAgain("ann", [phone.notes]) shouldBe done
+                phone.server.read.shouldBeEmpty()
+                phone.send()
+                updated.readAgain("ann", [phone.notes]) shouldBe done
+                phone.shown() shouldBe mapOf("a" to "theirs")
+                phone.passedOver().shouldBeEmpty()
             }
 
             test("a refused new item that was passed over is asked for once, and stays") {

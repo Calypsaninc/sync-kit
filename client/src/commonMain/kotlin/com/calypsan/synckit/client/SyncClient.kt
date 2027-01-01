@@ -129,7 +129,9 @@ class SyncClient(
             val all = readAll(person, domain)
             if (all is SyncResult.Failure) return all
         }
-        val ids = due.flatMap { domain.rowsOf(it.item) } + passedOverEarlier(person, name).filterNotNull()
+        val waiting = keptRows(person, domain, answered = due).always
+        val retried = passedOverEarlier(person, name).filterNotNull().filter { it !in waiting }
+        val ids = due.flatMap { domain.rowsOf(it.item) } + retried
         for (asked in ids.distinct().chunked(pageSize)) {
             val page =
                 when (val answer = server.read(name, asked)) {
@@ -141,9 +143,11 @@ class SyncClient(
                 val kept = keptRows(person, domain, answered = due)
                 val arrived =
                     page.items.map { take(person = person, domain = domain, text = it, kept = kept) }.toSet()
-                // A row without a readable id could be any of those that seem to be missing.
-                if (null !in arrived) {
-                    for (id in asked.filter { it !in arrived }) {
+                for (id in asked.filter { it !in arrived }) {
+                    if (null in arrived) {
+                        // It may be the row without a readable id.
+                        passOver(person = person, domain = domain, id = id, error = NOT_IDENTIFIED)
+                    } else {
                         removeGone(person = person, domain = domain, id = id, kept = kept)
                     }
                 }
@@ -198,7 +202,7 @@ class SyncClient(
                 throw e
             } catch (e: Exception) {
                 val id = idIn(text, domain.key.serializer.descriptor)
-                passOver(person = person, domain = domain, id = id, cause = e)
+                passOver(person = person, domain = domain, id = id, error = e.name())
                 return id
             }
         val isOld = (domain.table.revisionOf(row.id) ?: 0) > row.revision
@@ -278,7 +282,7 @@ class SyncClient(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            passOver(person = person, domain = domain, id = id, cause = e)
+            passOver(person = person, domain = domain, id = id, error = e.name())
             return
         }
         forget(person, domain, id)
@@ -295,14 +299,14 @@ class SyncClient(
         person: String,
         domain: SyncDomain<*>,
         id: String?,
-        cause: Exception,
+        error: String,
     ) = store.savePassedOver(
         PassedOver(
             owner = person,
             domain = domain.key.name,
             itemId = id,
             appVersion = appVersion,
-            error = cause::class.simpleName ?: "Exception",
+            error = error,
         ),
     )
 
@@ -322,6 +326,11 @@ class SyncClient(
                 return null
             }
         return ((element as? JsonObject)?.get("id") as? JsonPrimitive)?.contentOrNull
+    }
+
+    private companion object {
+        /** Noted for a row that was asked for and may be the one that came without a readable id. */
+        const val NOT_IDENTIFIED = "NotIdentified"
     }
 
     /** A server that says there is more but never moves on would be asked forever. */
@@ -348,3 +357,6 @@ private fun SyncResult<*>.withoutValue(): SyncResult<Unit> =
         is SyncResult.Failure -> this
         is SyncResult.Success -> SyncResult.Success(Unit)
     }
+
+/** The kind of error. Never its message, which may quote what somebody wrote. */
+private fun Exception.name(): String = this::class.simpleName ?: "Exception"
