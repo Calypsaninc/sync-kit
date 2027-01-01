@@ -500,6 +500,46 @@ class SyncLoopTest :
                 }
             }
 
+            test("that is so too if sending works again before fetching does") {
+                val phone = phone(clock = testCoroutineScheduler.timeSource.asClock(Instant.fromEpochMilliseconds(0)))
+                phone.verdict = SyncResult.Failure(Trouble)
+                phone.syncing {
+                    phone.edit("a", "mine")
+                    delay(80.seconds)
+                    phone.goOffline()
+                    phone.edit("b", "mine")
+                    delay(1.seconds)
+                    phone.verdict = done
+                    delay(10.seconds)
+                    phone.outbox
+                        .waiting()
+                        .first()
+                        .shouldBeEmpty()
+                }
+            }
+
+            test("a fetch that had already begun when the connection went is not the one that comes first") {
+                val phone = phone()
+                val gate = CompletableDeferred<Unit>()
+                phone.syncing { loop ->
+                    phone.server.has(Note("b", 1, "B"))
+                    phone.server.beforePageArrives = { request -> if (request == 1) gate.await() else delay(1.seconds) }
+                    coroutineScope {
+                        val earlier = async { loop.syncNow() }
+                        delay(aMoment)
+                        phone.verdict = offline
+                        phone.edit("a", "mine")
+                        delay(aMoment)
+                        phone.verdict = done
+                        phone.server.has(Note("c", 2, "C"))
+                        gate.complete(Unit)
+                        earlier.await() shouldBe done
+                    }
+                    delay(2.seconds)
+                    phone.shownWhenSent shouldBe [setOf("a"), setOf("a", "b", "c")]
+                }
+            }
+
             test("a fetch that hangs after the connection was gone holds an edit up for 10 seconds at most") {
                 val phone = phone()
                 phone.syncing {
@@ -509,7 +549,9 @@ class SyncLoopTest :
                     phone.edit("a", "mine")
                     delay(1.seconds)
                     phone.verdict = done
-                    delay(9.seconds)
+                    delay(8.seconds)
+                    phone.sent shouldBe ["a"]
+                    delay(1.seconds)
                     phone.outbox
                         .waiting()
                         .first()

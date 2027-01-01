@@ -10,7 +10,6 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.flow.updateAndGet
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -72,11 +71,11 @@ class SyncLoop(
                 launch {
                     while (true) {
                         delay(every)
-                        requests.tick()
+                        val _ = ask()
                     }
                 }
-                val earlier = lastPass.value
-                launch { keepSending(earlier) }
+                val first = ask()
+                launch { keepSending(first) }
                 keepUp(person)
             }
         }
@@ -88,7 +87,7 @@ class SyncLoop(
      * It waits for as long as nothing [run]s.
      */
     suspend fun syncNow(): SyncResult<Unit> {
-        val mine = requests.updateAndGet { it + 1 }
+        val mine = ask()
         return lastPass.filterNotNull().first { it.request >= mine }.result
     }
 
@@ -124,17 +123,24 @@ class SyncLoop(
             }
     }
 
-    /** Sends edits as they come. The first time, once there has been a pass after the [earlier] one. */
-    private suspend fun keepSending(earlier: Pass?): Nothing {
+    /** Asks for a pass. Only one that answers this request or a later one counts. */
+    private fun ask(): Long = requests.updateAndGet { it + 1 }
+
+    /** Sends edits as they come. The first time, once the [first] request for a pass is answered. */
+    private suspend fun keepSending(first: Long): Nothing {
         // Nobody knows yet whether the server can be reached.
         var isCutOff = true
-        awaitPass(after = earlier)
+        // Whether edits still wait because of trouble from before the server was gone.
+        var isRetryDue = true
+        var hasSent = false
+        awaitPass(first)
         while (true) {
             // Read before the work: what comes in during it is not covered by it.
             val work = outbox.newWork.value
             val pass = lastPass.value
-            val isBack = isCutOff && pass?.result is SyncResult.Success
-            val wave = sendWave(ignoringWaits = isBack)
+            val ignoringWaits = isRetryDue && (hasSent || pass?.result is SyncResult.Success)
+            val wave = sendWave(ignoringWaits)
+            hasSent = wave.sent.isNotEmpty()
             val wasCutOff = isCutOff
             isCutOff =
                 when {
@@ -145,10 +151,10 @@ class SyncLoop(
                     // Nothing was tried, so only the pass can tell.
                     else -> isCutOff && pass?.result is SyncResult.Failure
                 }
+            isRetryDue = isCutOff || (isRetryDue && !ignoringWaits)
             // Only the first time, or the two would keep each other going while fetching works and sending doesn't.
             if (isCutOff && !wasCutOff) {
-                requests.tick()
-                awaitPass(after = pass)
+                awaitPass(ask())
                 continue
             }
             if (wave.gotSomewhere()) continue
@@ -157,16 +163,13 @@ class SyncLoop(
                     combine(outbox.newWork, lastPass) { newWork, newPass -> newWork != work || newPass != pass }
                         .first { it }
                 }
-            if (isCutOff && lastPass.value == pass) {
-                requests.tick()
-                awaitPass(after = pass)
-            }
+            if (isCutOff && lastPass.value == pass) awaitPass(ask())
         }
     }
 
-    /** Waits until there has been a pass after this one, but not so long that an edit is held up by a long one. */
-    private suspend fun awaitPass(after: Pass?) {
-        val _ = withTimeoutOrNull(FETCHES_FIRST_FOR) { lastPass.first { it != after } }
+    /** Waits until [request] is answered, but not so long that an edit is held up by a long pass. */
+    private suspend fun awaitPass(request: Long) {
+        val _ = withTimeoutOrNull(FETCHES_FIRST_FOR) { lastPass.filterNotNull().first { it.request >= request } }
     }
 
     private suspend fun sendWave(ignoringWaits: Boolean): Wave =
@@ -214,5 +217,3 @@ private fun Wave.wasAnswered(): Boolean = sent.isNotEmpty() || troubled > 0 || g
 
 /** Whether another wave could send more at once: an edit that is out of the way lets the one behind it go. */
 private fun Wave.gotSomewhere(): Boolean = stillWaiting > 0 && (sent.isNotEmpty() || givenUp > 0)
-
-private fun MutableStateFlow<Long>.tick() = update { it + 1 }
