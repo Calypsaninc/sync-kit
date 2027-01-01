@@ -162,23 +162,15 @@ class DependentEditsTest :
                 device.outbox.repairs().map { it.item } shouldContainExactlyInAnyOrder [list, entry]
             }
 
-            test("it is kept past 30 days while something recent was set aside with it") {
+            test("it is never forgotten by itself, nor is what was set aside with it") {
                 val device = device()
                 val listId = device.createList()
-                device.refuse("list")
-                device.now += 20.days
                 val entryId = device.createEntry()
-                device.now += 20.days
+                device.refuse("list")
+                device.now += 365.days
                 val _ = device.outbox.sendWave()
                 device.stored(listId).state shouldBe EditState.GIVEN_UP
-                device.now += 11.days
-                device.outbox.repairs().map { it.item } shouldBe [list]
-                val before = device.outbox.newRepairs.value
-                val _ = device.outbox.sendWave()
-                device.outbox.repairs().map { it.item } shouldContainExactlyInAnyOrder [list, entry]
-                device.outbox.newRepairs.value shouldBe before + 1
-                device.store.find(listId) shouldBe null
-                device.store.find(entryId) shouldBe null
+                device.stored(entryId).state shouldBe EditState.SET_ASIDE
             }
         }
 
