@@ -48,17 +48,23 @@ private object Trouble : SyncFailure {
     override val meaning: FailureMeaning get() = FailureMeaning.SERVER_TROUBLE
 }
 
-/** A queue that can't be read while [isBroken]. */
+/** A queue that can't be read while [isBroken], and can't note anything while [isFull]. */
 private class BrokenStore(
     private val edits: OutboxStore = InMemoryOutboxStore(),
 ) : OutboxStore by edits {
     var isBroken = false
+    var isFull = false
+
+    override suspend fun update(edit: QueuedEdit) {
+        check(!isFull) { "the disk is full" }
+        edits.update(edit)
+    }
 
     override suspend fun edits(
         owner: String,
         state: EditState,
     ): List<QueuedEdit> {
-        check(!isBroken) { "the disk is full" }
+        check(!isBroken) { "the disk is broken" }
         return edits.edits(owner, state)
     }
 }
@@ -511,6 +517,30 @@ class SyncLoopTest :
                     delay(1.seconds)
                     phone.verdict = done
                     delay(10.seconds)
+                    phone.outbox
+                        .waiting()
+                        .first()
+                        .shouldBeEmpty()
+                }
+            }
+
+            test("that is so too if the queue fails just as the connection is back") {
+                val edits = BrokenStore()
+                val clock = testCoroutineScheduler.timeSource.asClock(Instant.fromEpochMilliseconds(0))
+                val phone = phone(clock = clock, edits = edits)
+                phone.verdict = SyncResult.Failure(Trouble)
+                phone.syncing { loop ->
+                    phone.edit("a", "mine")
+                    delay(80.seconds)
+                    phone.goOffline()
+                    phone.edit("b", "mine")
+                    delay(1.seconds)
+                    phone.comeBack()
+                    edits.isFull = true
+                    loop.syncNow() shouldBe done
+                    delay(1.seconds)
+                    edits.isFull = false
+                    delay(1.minutes)
                     phone.outbox
                         .waiting()
                         .first()

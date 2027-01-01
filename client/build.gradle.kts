@@ -30,10 +30,10 @@ kotlin {
 
 // Collapse guards: see the contract module's build script.
 val anchor = "com.calypsan.synckit.client.SyncClientTest"
-failBelowDiscoveredTestCount("jvmTest", floor = 99, anchorSpecs = listOf(anchor))
+failBelowDiscoveredTestCount("jvmTest", floor = 100, anchorSpecs = listOf(anchor))
 if (HostManager.hostIsLinux) {
-    failBelowDiscoveredTestCount("linuxX64Test", floor = 99, anchorSpecs = listOf(anchor))
+    failBelowDiscoveredTestCount("linuxX64Test", floor = 100, anchorSpecs = listOf(anchor))
 }
 if (HostManager.hostIsMac) {
-    failBelowDiscoveredTestCount("iosSimulatorArm64Test", floor = 99, anchorSpecs = listOf(anchor))
+    failBelowDiscoveredTestCount("iosSimulatorArm64Test", floor = 100, anchorSpecs = listOf(anchor))
 }

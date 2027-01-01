@@ -140,6 +140,10 @@ class SyncLoop(
             val pass = lastPass.value
             val ignoringWaits = isRetryDue && (hasSent || pass?.result is SyncResult.Success)
             val wave = sendWave(ignoringWaits)
+            if (wave == null) {
+                delay(AFTER_QUEUE_TROUBLE)
+                continue
+            }
             hasSent = wave.sent.isNotEmpty()
             val wasCutOff = isCutOff
             isCutOff =
@@ -172,12 +176,11 @@ class SyncLoop(
         val _ = withTimeoutOrNull(FETCHES_FIRST_FOR) { lastPass.filterNotNull().first { it.request >= request } }
     }
 
-    private suspend fun sendWave(ignoringWaits: Boolean): Wave =
+    /** Null if the queue itself can't be read or written, such as when the device is full. */
+    private suspend fun sendWave(ignoringWaits: Boolean): Wave? =
         when (val outcome = attempt { SyncResult.Success(outbox.sendWave(ignoringWaits)) }) {
             is SyncResult.Success -> outcome.value
-
-            // The queue itself can't be read or written, such as when the device is full.
-            is SyncResult.Failure -> Wave(retryIn = AFTER_QUEUE_TROUBLE)
+            is SyncResult.Failure -> null
         }
 
     /** Doubles each time. The regular look at the server sees to it that no wait gets longer than that. */
