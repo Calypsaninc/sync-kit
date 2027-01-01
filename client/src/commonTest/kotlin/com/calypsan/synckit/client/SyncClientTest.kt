@@ -341,6 +341,16 @@ class SyncClientTest :
                 phone.passedOver().map { it.itemId } shouldBe [null]
             }
 
+            test("an id in a row of a kind that doesn't send its own is not taken for it, and nothing is removed") {
+                val phone = phone()
+                val table = MemoryTable<Tagging>()
+                table.save(Tagging("n1", "t1", revision = 1))
+                phone.server.hasText("n1:t1", 2, """{"id":"something else","note":"n1","tag":"t1","revision":"?"}""")
+                phone.client.readAll("ann", SyncDomain(SyncDomainKey("notes", Tagging.serializer()), table)) shouldBe done
+                table.rows.keys shouldBe setOf("n1:t1")
+                phone.passedOver().map { it.itemId } shouldBe [null]
+            }
+
             test("once every row has a readable id, the note without one goes") {
                 val phone = phone()
                 phone.server.hasText("a", 1, GIBBERISH)

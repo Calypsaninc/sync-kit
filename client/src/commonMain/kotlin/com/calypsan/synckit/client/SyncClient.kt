@@ -7,6 +7,8 @@ import com.calypsan.synckit.contract.SyncPayload
 import com.calypsan.synckit.contract.SyncResult
 import com.calypsan.synckit.outbox.Outbox
 import kotlinx.coroutines.CancellationException
+import kotlinx.serialization.descriptors.SerialDescriptor
+import kotlinx.serialization.encoding.CompositeDecoder
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -122,7 +124,7 @@ class SyncClient(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                val id = idIn(text)
+                val id = idIn(text, domain.key.serializer.descriptor)
                 passOver(person = person, domain = domain, id = id, cause = e)
                 return id
             }
@@ -188,8 +190,15 @@ class SyncClient(
         ),
     )
 
-    /** The id in a row that can't be read as a whole. */
-    private fun idIn(text: String): String? {
+    /**
+     * The id in a row that can't be read as a whole. Null if rows of this [form] don't send their id, because whatever is
+     * called that is then something else.
+     */
+    private fun idIn(
+        text: String,
+        form: SerialDescriptor,
+    ): String? {
+        if (form.getElementIndex("id") == CompositeDecoder.UNKNOWN_NAME) return null
         val element =
             try {
                 json.parseToJsonElement(text)

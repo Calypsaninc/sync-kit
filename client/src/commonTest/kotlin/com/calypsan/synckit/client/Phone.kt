@@ -24,17 +24,28 @@ internal data class Note(
     override val deletedAt: Long? = null,
 ) : SyncPayload
 
+/** A tag on a note. Its id is made of two others and is not sent. */
+@Serializable
+internal data class Tagging(
+    val note: String,
+    val tag: String,
+    override val revision: Long,
+    override val deletedAt: Long? = null,
+) : SyncPayload {
+    override val id: String get() = "$note:$tag"
+}
+
 internal object Offline : SyncFailure {
     override val code: String get() = "OFFLINE"
     override val meaning: FailureMeaning get() = FailureMeaning.NOT_DELIVERED
 }
 
-/** The app's table of notes. [refuses] names the ids it can't write. */
-internal class NoteTable : MirrorTable<Note> {
-    val rows = mutableMapOf<String, Note>()
+/** One of the app's tables. [refuses] names the ids it can't write. */
+internal class MemoryTable<T : SyncPayload> : MirrorTable<T> {
+    val rows = mutableMapOf<String, T>()
     var refuses = emptySet<String>()
 
-    override suspend fun save(row: Note) {
+    override suspend fun save(row: T) {
         check(row.id !in refuses) { "can't write ${row.id}" }
         rows[row.id] = row
     }
@@ -51,7 +62,7 @@ internal class NoteTable : MirrorTable<Note> {
 
 /** The app's one database: what a failed transaction wrote is undone in [table] too. */
 internal class AppDatabase(
-    private val table: NoteTable,
+    private val table: MemoryTable<Note>,
     private val progress: InMemoryProgressStore = InMemoryProgressStore(),
 ) : ProgressStore by progress {
     override suspend fun <R> inTransaction(block: suspend () -> R): R =
@@ -124,7 +135,7 @@ internal class Phone(
     appVersion: String = "1.0",
 ) {
     val server = FakeServer()
-    val table = NoteTable()
+    val table = MemoryTable<Note>()
     val store = AppDatabase(table)
     val notes = SyncDomain(SyncDomainKey("notes", Note.serializer()), table)
     private val channel = OutboxChannel("notes", String.serializer(), EditKind.entries.toSet(), isSafeToRepeat = true)
