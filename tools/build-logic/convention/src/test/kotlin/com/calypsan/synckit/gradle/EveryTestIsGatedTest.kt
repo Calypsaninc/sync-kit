@@ -61,8 +61,8 @@ class EveryTestIsGatedTest {
                 "contract/src/commonTest" to ":contract:jvmTest",
                 "contract/src/jvmTest" to ":contract:jvmTest",
                 "outbox/src/commonTest" to ":outbox:jvmTest",
-                "outbox-room-sample/src/commonTest" to ":outbox-room-sample:jvmTest",
-                "outbox-room-sample/src/jvmTest" to ":outbox-room-sample:jvmTest",
+                "room-sample/src/commonTest" to ":room-sample:jvmTest",
+                "room-sample/src/jvmTest" to ":room-sample:jvmTest",
                 "outbox-testing/src/commonTest" to ":outbox-testing:jvmTest",
                 "tools/build-logic/convention/src/test" to ":convention:test",
             )

@@ -10,11 +10,12 @@ This is the one instruction file for every coding agent; `CLAUDE.md` is a link t
 |---|---|
 | `contract` | The wire format both sides share. No platform, database, network or UI imports. |
 | `outbox` | The edits a device has made and not yet sent, and every rule about sending them. No database: storage comes through `OutboxStore`. |
-| `outbox-room` | An `OutboxStore` in the app's own Room database. The only module that depends on a database. |
-| `outbox-room-sample` | An app's database, as an app would write it, to test `outbox-room` against. Not part of the library. |
+| `outbox-room` | An `OutboxStore` in the app's own Room database. Only this and `client-room` depend on a database. |
 | `client` | Brings the server's changes to the device without undoing unsent edits. No database: the app's tables come through `MirrorTable`, its own bookkeeping through `ProgressStore`. |
+| `client-room` | A `ProgressStore` in the app's own Room database. |
 | `client-testing` | The tests every `ProgressStore` must pass, and an in-memory one. |
 | `outbox-testing` | The tests every `OutboxStore` must pass, and an in-memory one. |
+| `room-sample` | An app's database, as an app would write it, to test `outbox-room` and `client-room` against. Not part of the library. |
 | `tools/build-logic` | Convention plugins, compiler settings, test-count floors. |
 
 ## Commands

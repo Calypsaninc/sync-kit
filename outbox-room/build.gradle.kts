@@ -22,4 +22,4 @@ kotlin {
     }
 }
 
-// Its tests are in outbox-room-sample: Room writes a store's code only for an app that has a database.
+// Its tests are in room-sample: Room writes a store's code only for an app that has a database.
