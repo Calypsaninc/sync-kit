@@ -620,6 +620,18 @@ class OutboxTest :
                 device.outbox.isWaiting("ann", n1) shouldBe false
             }
 
+            test("one that may have been meant to make its item is never forgotten by itself") {
+                for (kind in [EditKind.CREATE, EditKind.UPSERT]) {
+                    val device = device()
+                    val id = device.edit("hello", kind = kind)
+                    device.answer = { failing(FailureMeaning.REFUSED) }
+                    val _ = device.outbox.sendWave()
+                    device.now += 365.days
+                    val _ = device.outbox.sendWave()
+                    device.stored(id).state shouldBe EditState.GIVEN_UP
+                }
+            }
+
             test("it is forgotten 30 days after its last try, and not before") {
                 val device = device()
                 val id = device.edit("hello")

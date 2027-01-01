@@ -34,7 +34,8 @@ import kotlin.time.Instant
  * - An edit that needs another item waits until the server has that item, and is set aside if creating it is given up.
  * - Being offline costs an edit nothing. Only an answer from the server uses up a try: see [FailureMeaning].
  * - An edit that must not be sent twice is never sent again by itself once it may have reached the server.
- * - An edit that is given up stays until the person sends it again or lets it go, or 30 days pass.
+ * - An edit that is given up stays until the person sends it again or lets it go. A change or a delete also goes after 30
+ *   days; one that would have made its item never does.
  * - Once an edit is accepted, given up or let go, its item is owed a [Repair]: the device has to read it again.
  * - An edit is only ever sent as the person who made it. With nobody signed in, nothing is sent.
  *
@@ -533,25 +534,19 @@ class Outbox(
 
     private suspend fun owe(edit: QueuedEdit) = store.saveRepair(Repair(edit.owner, edit.item, newId()))
 
+    /**
+     * Forgets the changes and deletes that were given up long ago. The server's version of those items is back on the
+     * device. One that would have made its item is kept, because the item may be nowhere else. So nothing that waits for
+     * a forgotten edit is left behind: edits only wait for those that make an item.
+     */
     private suspend fun forgetExpired(person: String) {
         val cutoff = now() - KEEPS_GIVEN_UP_FOR
-        var hasNewRepairs = false
         store.inTransaction {
-            val unsent = unsent(person)
-            for (edit in store.edits(person, EditState.GIVEN_UP)) {
-                if ((edit.lastTriedAt ?: edit.queuedAt) >= cutoff) continue
-                val dependents = unsent.dependingOn(setOf(edit.id))
-                // Something recent may still be saved by sending this one again.
-                if (dependents.any { it.queuedAt >= cutoff }) continue
-                store.delete(edit.id)
-                for (gone in dependents) {
-                    store.delete(gone.id)
-                    owe(gone)
-                }
-                if (dependents.isNotEmpty()) hasNewRepairs = true
-            }
+            store
+                .edits(person, EditState.GIVEN_UP)
+                .filter { !it.canMakeItsItem() && (it.lastTriedAt ?: it.queuedAt) < cutoff }
+                .forEach { store.delete(it.id) }
         }
-        if (hasNewRepairs) newRepairs.tick()
     }
 
     /** How long until the first of [edits] is worth another try, leaving out those only a connection would help. */
