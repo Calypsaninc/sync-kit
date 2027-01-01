@@ -17,6 +17,7 @@ import com.calypsan.synckit.outbox.Outbox
 import com.calypsan.synckit.outbox.OutboxChannel
 import com.calypsan.synckit.outbox.room.RoomOutboxStore
 import io.kotest.core.spec.style.FunSpec
+import io.kotest.matchers.nulls.shouldNotBeNull
 import io.kotest.matchers.shouldBe
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.awaitCancellation
@@ -121,9 +122,12 @@ class RoomProgressStoreTest :
         }
 
         test("rows are saved beside an unsent edit in the same database, which stays") {
-            val app = SampleApp(open())
-            val _ = app.edit("b")
+            val database = open()
+            val app = SampleApp(database)
+            val id = app.edit("b")
+            val queued = database.outbox().find(id).shouldNotBeNull()
             app.catchUp() shouldBe SyncResult.Success(Unit)
+            database.outbox().find(id) shouldBe queued
             app.shown() shouldBe ["a: theirs", "b: mine", "c: theirs"]
             app.progress.cursor("ann", "notes") shouldBe 3
         }
@@ -155,7 +159,9 @@ class RoomProgressStoreTest :
             stuck.progress.cursor("ann", "notes") shouldBe 0
             val app = SampleApp(database)
             app.catchUp() shouldBe SyncResult.Success(Unit)
-            app.shown().size shouldBe 3
+            app.shown() shouldBe ["a: theirs", "b: theirs", "c: theirs"]
+            app.progress.cursor("ann", "notes") shouldBe 3
+            app.progress.passedOver("ann", "notes") shouldBe []
         }
 
         test("the tables keep their form") {
