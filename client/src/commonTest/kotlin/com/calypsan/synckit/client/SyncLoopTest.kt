@@ -277,9 +277,28 @@ class SyncLoopTest :
                 phone.server.has(Note("a", 1, "theirs"))
                 phone.server.failsReading = "labels"
                 phone.server.readFailure = { error("something Ann wrote") }
-                phone.syncing(phone.loop([labels, phone.notes])) {
-                    phone.server.read shouldBe [["a"]]
+                phone.syncing(phone.loop([labels, phone.notes])) { loop ->
+                    val failure = loop.syncNow().shouldBeInstanceOf<SyncResult.Failure>().failure
+                    failure.meaning shouldBe FailureMeaning.SERVER_TROUBLE
+                    phone.shown() shouldBe mapOf("a" to "theirs")
+                    phone.owed() shouldBe ["a"]
+                    phone.server.failsReading = null
+                    loop.syncNow() shouldBe done
+                    phone.owed().shouldBeEmpty()
                 }
+            }
+
+            test("without a connection, the other domains are not tried, and everything stays owed") {
+                val phone = phone()
+                val labels = SyncDomain(SyncDomainKey("labels", Note.serializer()), MemoryTable()) { emptySet() }
+                phone.edit("a", "mine")
+                phone.send()
+                phone.server.has(Note("a", 1, "theirs"))
+                phone.store.savePassedOver(PassedOver("ann", "labels", "l", appVersion = "0.9", error = "any"))
+                phone.server.failsReading = "labels"
+                phone.client.readAgain("ann", [labels, phone.notes]) shouldBe offline
+                phone.server.read.shouldBeEmpty()
+                phone.owed() shouldBe ["a"]
             }
         }
 

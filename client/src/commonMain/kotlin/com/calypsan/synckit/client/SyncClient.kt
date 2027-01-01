@@ -115,7 +115,7 @@ class SyncClient(
      * [domains] are all the app has, because a repair that concerns none of them is taken to be done.
      *
      * Trouble with one domain doesn't keep the others from being read. Returns the first failure; what it concerned is
-     * read the next time. That a server doesn't have a domain is not one.
+     * read the next time. That a server doesn't have a domain is not one. Without a connection, the others are not tried.
      */
     suspend fun readAgain(
         person: String,
@@ -123,15 +123,21 @@ class SyncClient(
     ): SyncResult<Unit> {
         val unsent = outbox.unsentItems(person)
         val due = outbox.repairs(person).filter { it.item !in unsent }.toSet()
-        val failures =
-            domains.mapNotNull { domain ->
-                (attempt { readDue(person, domain, due) } as? SyncResult.Failure)?.let { domain to it }
+        val unread = domains.toMutableSet()
+        var trouble: SyncResult.Failure? = null
+        for (domain in domains) {
+            val outcome = attempt { readDue(person, domain, due) }
+            if (outcome !is SyncResult.Failure) {
+                unread -= domain
+                continue
             }
-        val isDone = { repair: Repair -> failures.all { [domain, _] -> domain.rowsOf(repair.item).isEmpty() } }
+            // A server that doesn't have the domain is no trouble. It may have it one day, so the repair stays.
+            if (outcome.failure !is SyncError.UnknownDomain) trouble = trouble ?: outcome
+            if (outcome.failure.meaning.isUnreached()) break
+        }
+        val isDone = { repair: Repair -> unread.all { domain -> domain.rowsOf(repair.item).isEmpty() } }
         for (repair in due.filter(isDone)) outbox.settle(repair)
-        // A server that doesn't have the domain is no trouble. It may have it one day, so the repair stays.
-        val troubles = failures.map { [_, failure] -> failure }.filter { it.failure !is SyncError.UnknownDomain }
-        return troubles.firstOrNull() ?: SyncResult.Success(Unit)
+        return trouble ?: SyncResult.Success(Unit)
     }
 
     /** Reads the rows of [domain] that the repairs in [due] are about, and those an earlier version passed over. */

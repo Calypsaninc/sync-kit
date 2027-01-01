@@ -564,7 +564,8 @@ class SyncClientTest :
                 phone.send()
                 phone.server.has(Note("a", 1, "theirs"), Note("b", 2, "theirs"))
                 phone.server.failsReading = "broken"
-                phone.client.readAgain("ann", [broken, phone.notes]) shouldBe SyncResult.Failure(Offline)
+                phone.server.readFailure = { refused.failure }
+                phone.client.readAgain("ann", [broken, phone.notes]) shouldBe refused
                 phone.shown() shouldBe mapOf("a" to "theirs", "b" to "theirs")
                 phone.owed() shouldBe ["b"]
             }

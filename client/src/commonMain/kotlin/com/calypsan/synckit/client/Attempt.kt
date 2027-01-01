@@ -22,6 +22,10 @@ internal suspend fun <T> attempt(ask: suspend () -> SyncResult<T>): SyncResult<T
         SyncResult.Failure(Thrown(e.name(), FailureMeaning.SERVER_TROUBLE))
     }
 
+/** Whether nobody was there. Asking for something else could then take as long to find that out. */
+internal fun FailureMeaning.isUnreached(): Boolean =
+    this == FailureMeaning.NOT_DELIVERED || this == FailureMeaning.NO_ANSWER
+
 /** The kind of error. Never its message, which may quote what somebody wrote. */
 internal fun Exception.name(): String = this::class.simpleName ?: "Exception"
 

@@ -1,6 +1,5 @@
 package com.calypsan.synckit.client
 
-import com.calypsan.synckit.contract.FailureMeaning
 import com.calypsan.synckit.contract.SyncError
 import com.calypsan.synckit.contract.SyncResult
 import com.calypsan.synckit.outbox.Outbox
@@ -126,7 +125,6 @@ class SyncLoop(
             val outcome = attempt { client.catchUp(person, domain) }
             if (outcome !is SyncResult.Failure || outcome.failure is SyncError.UnknownDomain) continue
             result = firstFailure(result, outcome)
-            // Nobody is there, and each of the others could take as long to find that out.
             if (outcome.failure.meaning.isUnreached()) break
         }
         return result
@@ -141,8 +139,5 @@ private fun firstFailure(
     one: SyncResult<Unit>,
     other: SyncResult<Unit>,
 ): SyncResult<Unit> = if (one is SyncResult.Failure) one else other
-
-private fun FailureMeaning.isUnreached(): Boolean =
-    this == FailureMeaning.NOT_DELIVERED || this == FailureMeaning.NO_ANSWER
 
 private fun MutableStateFlow<Long>.tick() = update { it + 1 }
