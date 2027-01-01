@@ -98,11 +98,16 @@ private fun FunSpec.passedOverTests(newStore: suspend () -> ProgressStore) {
 
     test("forgetting one leaves the others, an empty id and no id included") {
         val store = newStore()
-        val all = ["n1", "", null].map { passedOver(it) }
-        for (forgotten in all) {
-            for (row in all) store.savePassedOver(row)
+        val ids = ["n1", "", null]
+        val mine = ids.map { passedOver(it) }
+        val hers = ids.map { passedOver(it, owner = "bea") }
+        val tags = ids.map { passedOver(it, domain = "tags") }
+        for (forgotten in mine) {
+            for (row in mine + hers + tags) store.savePassedOver(row)
             store.deletePassedOver(ANN, NOTES, forgotten.itemId)
-            store.passedOver(ANN, NOTES) shouldContainExactlyInAnyOrder all - forgotten
+            store.passedOver(ANN, NOTES) shouldContainExactlyInAnyOrder mine - forgotten
+            store.passedOver("bea", NOTES) shouldContainExactlyInAnyOrder hers
+            store.passedOver(ANN, "tags") shouldContainExactlyInAnyOrder tags
         }
     }
 }

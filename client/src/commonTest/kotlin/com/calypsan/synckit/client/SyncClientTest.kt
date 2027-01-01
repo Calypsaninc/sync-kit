@@ -1,21 +1,26 @@
 package com.calypsan.synckit.client
 
 import com.calypsan.synckit.contract.FailureMeaning
+import com.calypsan.synckit.contract.SyncDomainKey
 import com.calypsan.synckit.contract.SyncError
 import com.calypsan.synckit.contract.SyncPage
 import com.calypsan.synckit.contract.SyncResult
 import com.calypsan.synckit.outbox.EditKind
 import com.calypsan.synckit.outbox.ItemRef
+import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.core.spec.style.FunSpec
 import io.kotest.matchers.collections.shouldBeEmpty
 import io.kotest.matchers.maps.shouldBeEmpty
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.types.shouldBeInstanceOf
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
+import kotlinx.serialization.KSerializer
+import kotlinx.serialization.encoding.Decoder
 import kotlinx.serialization.json.Json
 import kotlin.time.Duration.Companion.seconds
 
@@ -98,21 +103,40 @@ class SyncClientTest :
                 phone.shown().shouldBeEmpty()
             }
 
-            test("stopped in the middle of a page, the page doesn't count as read") {
+            test("stopped in the middle of a page, nothing of that page is kept") {
                 val phone = phone()
-                val saveBegan = CompletableDeferred<Unit>()
+                val firstIsSaved = CompletableDeferred<Unit>()
                 val stuck =
                     object : MirrorTable<Note> by phone.table {
                         override suspend fun save(row: Note) {
-                            saveBegan.complete(Unit)
-                            awaitCancellation()
+                            if (row.id == "b") {
+                                firstIsSaved.complete(Unit)
+                                awaitCancellation()
+                            }
+                            phone.table.save(row)
                         }
                     }
-                phone.server.has(Note("a", 1, "A"))
+                phone.server.has(Note("a", 1, "A"), Note("b", 2, "B"))
                 coroutineScope {
                     val catchingUp = launch { phone.catchUp(SyncDomain(phone.notes.key, stuck)) }
-                    saveBegan.await()
+                    firstIsSaved.await()
+                    phone.shown().keys shouldBe setOf("a")
                     catchingUp.cancelAndJoin()
+                }
+                phone.shown().shouldBeEmpty()
+                phone.cursor() shouldBe 0
+                phone.passedOver().shouldBeEmpty()
+            }
+
+            test("cancelled while a row is being read, it stops, and the row isn't taken for a bad one") {
+                val phone = phone()
+                val cancelling =
+                    object : KSerializer<Note> by Note.serializer() {
+                        override fun deserialize(decoder: Decoder): Note = throw CancellationException("stopped")
+                    }
+                phone.server.has(Note("a", 1, "A"))
+                shouldThrow<CancellationException> {
+                    phone.catchUp(SyncDomain(SyncDomainKey("notes", cancelling), phone.table))
                 }
                 phone.cursor() shouldBe 0
                 phone.passedOver().shouldBeEmpty()
@@ -222,6 +246,22 @@ class SyncClientTest :
                 phone.shown() shouldBe mapOf("b" to "B", "c" to "C")
                 phone.passedOver().map { it.itemId } shouldBe ["a", "b"]
                 phone.passedOver().map { it.error }.distinct() shouldBe ["IllegalStateException"]
+            }
+
+            test("what one wrote before it failed is undone, and the rest of the page is kept") {
+                val phone = phone()
+                val halfway =
+                    object : MirrorTable<Note> by phone.table {
+                        override suspend fun save(row: Note) {
+                            phone.table.save(row)
+                            check(row.id != "b") { "failed after writing" }
+                        }
+                    }
+                phone.server.has(Note("a", 1, "A"), Note("b", 2, "B"))
+                phone.catchUp(SyncDomain(phone.notes.key, halfway)) shouldBe done
+                phone.shown() shouldBe mapOf("a" to "A")
+                phone.passedOver().map { it.itemId } shouldBe ["b"]
+                phone.cursor() shouldBe 2
             }
 
             test("the note goes once the row comes in a form that works") {

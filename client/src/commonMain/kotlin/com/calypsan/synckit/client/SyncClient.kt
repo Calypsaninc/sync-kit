@@ -119,6 +119,8 @@ class SyncClient(
         val row =
             try {
                 json.decodeFromString(domain.key.serializer, text)
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 val id = idIn(text)
                 passOver(person = person, domain = domain, id = id, cause = e)

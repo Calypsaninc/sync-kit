@@ -49,6 +49,26 @@ internal class NoteTable : MirrorTable<Note> {
     override suspend fun revisions(): Map<String, Long> = rows.mapValues { it.value.revision }
 }
 
+/** The app's one database: what a failed transaction wrote is undone in [table] too. */
+internal class AppDatabase(
+    private val table: NoteTable,
+    private val progress: InMemoryProgressStore = InMemoryProgressStore(),
+) : ProgressStore by progress {
+    override suspend fun <R> inTransaction(block: suspend () -> R): R =
+        progress.inTransaction {
+            val before = table.rows.toMap()
+            var isDone = false
+            try {
+                block().also { isDone = true }
+            } finally {
+                if (!isDone) {
+                    table.rows.clear()
+                    table.rows.putAll(before)
+                }
+            }
+        }
+}
+
 /** A server whose rows are kept as the text it sends, so a test can make one that can't be read. */
 internal class FakeServer : SyncServer {
     private val rows = mutableMapOf<String, Pair<Long, String>>()
@@ -105,7 +125,7 @@ internal class Phone(
 ) {
     val server = FakeServer()
     val table = NoteTable()
-    val store = InMemoryProgressStore()
+    val store = AppDatabase(table)
     val notes = SyncDomain(SyncDomainKey("notes", Note.serializer()), table)
     private val channel = OutboxChannel("notes", String.serializer(), EditKind.entries.toSet(), isSafeToRepeat = true)
     private var ids = 0
