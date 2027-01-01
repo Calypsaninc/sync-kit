@@ -481,6 +481,42 @@ class SyncLoopTest :
                 }
             }
 
+            test("that is so even if nothing could be tried while the connection was gone") {
+                val phone = phone(clock = testCoroutineScheduler.timeSource.asClock(Instant.fromEpochMilliseconds(0)))
+                phone.verdict = SyncResult.Failure(Trouble)
+                phone.syncing { loop ->
+                    phone.edit("a", "mine")
+                    delay(80.seconds)
+                    phone.goOffline()
+                    phone.edit("a", "mine again")
+                    delay(30.seconds)
+                    phone.comeBack()
+                    loop.syncNow()
+                    delay(aMoment)
+                    phone.outbox
+                        .waiting()
+                        .first()
+                        .shouldBeEmpty()
+                }
+            }
+
+            test("a fetch that hangs after the connection was gone holds an edit up for 10 seconds at most") {
+                val phone = phone()
+                phone.syncing {
+                    phone.server.has(Note("b", 1, "B"))
+                    phone.server.beforeAnswer = { awaitCancellation() }
+                    phone.verdict = offline
+                    phone.edit("a", "mine")
+                    delay(1.seconds)
+                    phone.verdict = done
+                    delay(9.seconds)
+                    phone.outbox
+                        .waiting()
+                        .first()
+                        .shouldBeEmpty()
+                }
+            }
+
             test("trouble on the server's side is tried again when its wait is over") {
                 val phone = phone(clock = testCoroutineScheduler.timeSource.asClock(Instant.fromEpochMilliseconds(0)))
                 phone.verdict = SyncResult.Failure(Trouble)
@@ -543,6 +579,25 @@ class SyncLoopTest :
                     edits.isBroken = false
                     delay(1.minutes)
                     phone.sent shouldBe ["a"]
+                }
+            }
+
+            test("stopped while an edit is on its way, that one is sent again the next time, at no cost") {
+                val phone = phone()
+                phone.onSend = { awaitCancellation() }
+                phone.edit("a", "mine")
+                phone.syncing { phone.sent shouldBe ["a"] }
+                phone.outbox
+                    .waiting()
+                    .first()
+                    .map { it.failures } shouldBe [0]
+                phone.onSend = {}
+                phone.syncing {
+                    phone.sent shouldBe ["a", "a"]
+                    phone.outbox
+                        .waiting()
+                        .first()
+                        .shouldBeEmpty()
                 }
             }
 

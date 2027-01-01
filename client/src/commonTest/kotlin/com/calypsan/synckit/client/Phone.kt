@@ -209,7 +209,7 @@ internal class Phone(
     val shownWhenSent = mutableListOf<Set<String>>()
 
     /** Runs as an edit is sent. */
-    var onSend: () -> Unit = {}
+    var onSend: suspend () -> Unit = {}
 
     val outbox =
         Outbox(

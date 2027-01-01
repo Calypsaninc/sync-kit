@@ -136,9 +136,21 @@ class SyncLoop(
             val isBack = isCutOff && pass?.result is SyncResult.Success
             val wave = sendWave(ignoringWaits = isBack)
             val wasCutOff = isCutOff
-            isCutOff = wave.unanswered > 0
+            isCutOff =
+                when {
+                    wave.unanswered > 0 -> true
+
+                    wave.wasAnswered() -> false
+
+                    // Nothing was tried, so only the pass can tell.
+                    else -> isCutOff && pass?.result is SyncResult.Failure
+                }
             // Only the first time, or the two would keep each other going while fetching works and sending doesn't.
-            if (isCutOff && !wasCutOff) requests.tick()
+            if (isCutOff && !wasCutOff) {
+                requests.tick()
+                awaitPass(after = pass)
+                continue
+            }
             if (wave.gotSomewhere()) continue
             val _ =
                 withTimeoutOrNull(wave.retryIn ?: Duration.INFINITE) {
@@ -196,6 +208,9 @@ private fun firstFailure(
     one: SyncResult<Unit>,
     other: SyncResult<Unit>,
 ): SyncResult<Unit> = if (one is SyncResult.Failure) one else other
+
+/** Whether the server said anything to any of the edits. */
+private fun Wave.wasAnswered(): Boolean = sent.isNotEmpty() || troubled > 0 || givenUp > 0
 
 /** Whether another wave could send more at once: an edit that is out of the way lets the one behind it go. */
 private fun Wave.gotSomewhere(): Boolean = stillWaiting > 0 && (sent.isNotEmpty() || givenUp > 0)
