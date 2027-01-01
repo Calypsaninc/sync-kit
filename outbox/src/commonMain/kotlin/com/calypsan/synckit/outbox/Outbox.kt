@@ -264,13 +264,13 @@ class Outbox(
     }
 
     /**
-     * Whether an edit of [item] is still to be sent, or on its way. While it is, the server's version of the item must not replace what
-     * the device shows.
+     * Whether an edit [person] made to [item] is still to be sent, or on its way. While it is, the server's version of the
+     * item must not replace what the device shows. That holds while nobody is signed in too.
      */
-    suspend fun isWaiting(item: ItemRef): Boolean {
-        val person = owner.value ?: return false
-        return store.editsOf(person, item).any { it.state != EditState.GIVEN_UP }
-    }
+    suspend fun isWaiting(
+        person: String,
+        item: ItemRef,
+    ): Boolean = store.editsOf(person, item).any { it.state != EditState.GIVEN_UP }
 
     /** The edits still to be sent, the one on its way included, oldest first. */
     fun waiting(): Flow<List<QueuedEdit>> = watch(EditState.WAITING, EditState.SENDING)
