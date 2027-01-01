@@ -1,18 +1,23 @@
 package com.calypsan.synckit.client
 
 import com.calypsan.synckit.contract.SyncControl
+import com.calypsan.synckit.contract.SyncDomainKey
 import com.calypsan.synckit.contract.SyncFrame
 import com.calypsan.synckit.contract.SyncResult
+import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.core.spec.style.FunSpec
 import io.kotest.matchers.collections.shouldBeEmpty
 import io.kotest.matchers.comparables.shouldBeGreaterThan
 import io.kotest.matchers.comparables.shouldBeLessThan
 import io.kotest.matchers.maps.shouldBeEmpty
 import io.kotest.matchers.shouldBe
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.serialization.KSerializer
+import kotlinx.serialization.encoding.Decoder
 import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Duration.Companion.seconds
 
@@ -100,6 +105,21 @@ class LiveChangesTest :
                 }
             }
 
+            test("is not taken for a bad one if reading it is cancelled, and nothing of the rest is kept") {
+                val phone = livePhone()
+                val cancelling =
+                    object : KSerializer<Note> by Note.serializer() {
+                        override fun deserialize(decoder: Decoder): Note = throw CancellationException("stopped")
+                    }
+                val domain = SyncDomain(SyncDomainKey("notes", cancelling), phone.table)
+                val frames = [phone.server.frameOf(Note("b", 1, deletedAt = 99)), phone.server.frameOf(Note("a", 2, "A"))]
+                phone.table.rows["b"] = Note("b", 0, "B")
+                shouldThrow<CancellationException> { phone.client.receive("ann", domain, frames) }
+                phone.shown() shouldBe mapOf("b" to "B")
+                phone.cursor() shouldBe 0
+                phone.passedOver().shouldBeEmpty()
+            }
+
             test("that the app can't save is noted, like one that was fetched") {
                 val phone = livePhone()
                 phone.table.refuses = setOf("a")
@@ -167,6 +187,18 @@ class LiveChangesTest :
                     phone.server.tells(Note("b", 2, "B"))
                     delay(aMoment)
                     phone.shown().keys shouldBe setOf("a", "b")
+                }
+            }
+
+            test("one that is cancelled from the other side is made again too") {
+                val phone = livePhone()
+                phone.syncing {
+                    phone.server.hangsUp(CancellationException("the session was closed"))
+                    delay(5.seconds + aMoment)
+                    phone.server.connections shouldBe 2
+                    phone.server.tells(Note("a", 1, "A"))
+                    delay(aMoment)
+                    phone.shown() shouldBe mapOf("a" to "A")
                 }
             }
 

@@ -188,23 +188,26 @@ internal class FakeServer : SyncServer {
         }.takeIf { isLive }
 
     /** Sends a change to [note], and only that: [has] is what makes it one of the server's rows. */
-    fun tells(note: Note) {
+    fun tells(note: Note) = tells(frameOf(note))
+
+    /** A change to [note], as it travels. */
+    fun frameOf(note: Note): SyncFrame {
         val event =
             if (note.deletedAt == null) {
                 SyncEvent.Updated(note.id, note.revision, occurredAt = 0, payload = note)
             } else {
                 SyncEvent.Deleted(note.id, note.revision, occurredAt = 0)
             }
-        tells(SyncFrame("notes", note.revision, Json.encodeToString(SyncEvent.serializer(Note.serializer()), event)))
+        return SyncFrame("notes", note.revision, Json.encodeToString(SyncEvent.serializer(Note.serializer()), event))
     }
 
     fun tells(frame: SyncFrame) {
         val _ = wire.trySend(frame)
     }
 
-    /** The live connection goes. */
-    fun hangsUp() {
-        val _ = wire.close()
+    /** The live connection goes, because of [reason] if there is one. */
+    fun hangsUp(reason: Exception? = null) {
+        val _ = wire.close(reason)
     }
 
     override suspend fun changes(cursors: Map<String, Long>): SyncResult<Set<String>> {

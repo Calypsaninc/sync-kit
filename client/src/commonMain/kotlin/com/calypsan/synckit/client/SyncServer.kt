@@ -39,7 +39,8 @@ interface SyncServer {
      * device then finds out at its next look.
      *
      * The first frame says that the server is listening, normally with a heartbeat: every change from then on has to come.
-     * So the server must send it after it has begun to listen, not before.
+     * So the server must send it after it has begun to listen, not before. Changes have to come in the order of their
+     * revisions: an older one that came after a delete would bring the row back until the next look.
      *
      * The flow ends or throws when the connection does, also when it has gone silent: noticing that is up to the app's
      * connection. Messages of the app's own can be picked out of the flow before it is returned.

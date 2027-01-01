@@ -17,6 +17,7 @@ import io.kotest.matchers.comparables.shouldBeGreaterThan
 import io.kotest.matchers.comparables.shouldBeLessThan
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.types.shouldBeInstanceOf
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitCancellation
@@ -590,7 +591,7 @@ class SyncLoopTest :
                     phone.verdict = done
                     delay(8.seconds)
                     phone.sent shouldBe ["a"]
-                    delay(1.seconds)
+                    delay(1.seconds + aMoment)
                     phone.outbox
                         .waiting()
                         .first()
@@ -781,6 +782,18 @@ class SyncLoopTest :
                     failure.code shouldBe "IllegalStateException"
                     phone.server.changesAnswer = { null }
                     loop.syncNow() shouldBe done
+                }
+            }
+
+            test("a request that is cancelled from the other side is a failure like any other, and it goes on") {
+                val phone = phone()
+                phone.server.has(Note("a", 1, "A"))
+                phone.server.beforeAnswer = { request ->
+                    if (request == 1) throw CancellationException("the session was closed")
+                }
+                phone.syncing {
+                    delay(10.seconds)
+                    phone.shown() shouldBe mapOf("a" to "A")
                 }
             }
 
