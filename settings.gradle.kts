@@ -26,6 +26,8 @@ dependencyResolutionManagement {
 
 includeBuild("tools/build-logic")
 
+include(":client")
+include(":client-testing")
 include(":contract")
 include(":outbox")
 include(":outbox-room")

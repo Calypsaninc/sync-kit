@@ -1,0 +1,338 @@
+package com.calypsan.synckit.client
+
+import com.calypsan.synckit.contract.FailureMeaning
+import com.calypsan.synckit.contract.SyncError
+import com.calypsan.synckit.contract.SyncPage
+import com.calypsan.synckit.contract.SyncResult
+import com.calypsan.synckit.outbox.EditKind
+import com.calypsan.synckit.outbox.ItemRef
+import io.kotest.core.spec.style.FunSpec
+import io.kotest.matchers.collections.shouldBeEmpty
+import io.kotest.matchers.maps.shouldBeEmpty
+import io.kotest.matchers.shouldBe
+import io.kotest.matchers.types.shouldBeInstanceOf
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
+import kotlinx.serialization.json.Json
+import kotlin.time.Duration.Companion.seconds
+
+private val done = SyncResult.Success(Unit)
+
+private val refused = SyncResult.Failure(SyncError.NotFound("notes", "n1"))
+
+/** A row whose id can be read, and nothing else. */
+private fun unreadable(id: String) = """{"id":"$id","revision":"not a number"}"""
+
+private const val GIBBERISH = "not even JSON"
+
+class SyncClientTest :
+    FunSpec({
+        // A client that never gets where a test waits for it fails that test, instead of hanging the run.
+        timeout = 30.seconds.inWholeMilliseconds
+
+        context("catching up") {
+            test("every page is saved, and the next time only what is newer is asked for") {
+                val phone = phone()
+                phone.server.has(Note("a", 1, "A"), Note("b", 2, "B"), Note("c", 3, "C"))
+                phone.catchUp() shouldBe done
+                phone.shown() shouldBe mapOf("a" to "A", "b" to "B", "c" to "C")
+                phone.cursor() shouldBe 3
+                phone.server.has(Note("a", 4, "A2"))
+                phone.catchUp() shouldBe done
+                phone.shown()["a"] shouldBe "A2"
+                phone.server.asked shouldBe [0, 2, 3]
+            }
+
+            test("with nothing new, nothing changes") {
+                val phone = phone()
+                phone.server.has(Note("a", 1, "A"))
+                phone.catchUp() shouldBe done
+                phone.catchUp() shouldBe done
+                phone.cursor() shouldBe 1
+                phone.shown() shouldBe mapOf("a" to "A")
+            }
+
+            test("a deleted row goes, and one that was never here is no trouble") {
+                val phone = phone()
+                phone.server.has(Note("a", 1, "A"))
+                phone.catchUp()
+                phone.server.has(Note("a", 2, deletedAt = 99), Note("b", 3, deletedAt = 99))
+                phone.catchUp() shouldBe done
+                phone.shown().shouldBeEmpty()
+                phone.passedOver().shouldBeEmpty()
+                phone.cursor() shouldBe 3
+            }
+
+            test("when the connection goes, what came before it is kept and the rest comes later") {
+                val phone = phone()
+                phone.server.has(Note("a", 1, "A"), Note("b", 2, "B"), Note("c", 3, "C"))
+                phone.server.answer = { since -> if (since == 2L) SyncResult.Failure(Offline) else null }
+                phone.catchUp() shouldBe SyncResult.Failure(Offline)
+                phone.shown().keys shouldBe setOf("a", "b")
+                phone.cursor() shouldBe 2
+                phone.server.answer = { null }
+                phone.catchUp() shouldBe done
+                phone.shown().keys shouldBe setOf("a", "b", "c")
+            }
+
+            test("a page that leads nowhere ends it, instead of being asked for again and again") {
+                for (next in [null, 0L, 5L]) {
+                    val phone = phone()
+                    phone.store.saveCursor("ann", "notes", 5)
+                    phone.server.answer = { SyncResult.Success(SyncPage("notes", [], nextCursor = next, hasMore = true)) }
+                    val result = phone.catchUp().shouldBeInstanceOf<SyncResult.Failure>()
+                    result.failure.meaning shouldBe FailureMeaning.UNREADABLE_ANSWER
+                    phone.server.asked.size shouldBe 1
+                    phone.cursor() shouldBe 5
+                }
+            }
+
+            test("rows without a cursor behind them are not taken, because nobody could say how far they reach") {
+                val phone = phone()
+                val row = Json.encodeToString(Note("a", 1, "A"))
+                phone.server.answer = { SyncResult.Success(SyncPage("notes", [row], nextCursor = null, hasMore = false)) }
+                phone.catchUp().shouldBeInstanceOf<SyncResult.Failure>()
+                phone.shown().shouldBeEmpty()
+            }
+
+            test("stopped in the middle of a page, the page doesn't count as read") {
+                val phone = phone()
+                val saveBegan = CompletableDeferred<Unit>()
+                val stuck =
+                    object : MirrorTable<Note> by phone.table {
+                        override suspend fun save(row: Note) {
+                            saveBegan.complete(Unit)
+                            awaitCancellation()
+                        }
+                    }
+                phone.server.has(Note("a", 1, "A"))
+                coroutineScope {
+                    val catchingUp = launch { phone.catchUp(SyncDomain(phone.notes.key, stuck)) }
+                    saveBegan.await()
+                    catchingUp.cancelAndJoin()
+                }
+                phone.cursor() shouldBe 0
+                phone.passedOver().shouldBeEmpty()
+            }
+        }
+
+        context("what is newer here stays") {
+            test("an older revision never replaces a newer one, nor removes it") {
+                val phone = phone()
+                phone.table.rows["a"] = Note("a", 5, "new")
+                phone.table.rows["b"] = Note("b", 5, "new")
+                phone.server.has(Note("a", 3, "old"), Note("b", 4, deletedAt = 99))
+                phone.catchUp() shouldBe done
+                phone.shown() shouldBe mapOf("a" to "new", "b" to "new")
+            }
+
+            test("the same revision is written again, which puts a given-up edit right") {
+                val phone = phone()
+                phone.table.rows["a"] = Note("a", 3, "what the server refused")
+                phone.server.has(Note("a", 3, "what it has"))
+                phone.catchUp()
+                phone.shown() shouldBe mapOf("a" to "what it has")
+            }
+
+            test("an unsent edit is not undone, by a change or by a delete, and the cursor moves on") {
+                val phone = phone()
+                phone.server.has(Note("a", 1, "A"), Note("b", 2, "B"))
+                phone.catchUp()
+                phone.edit("a", "mine")
+                phone.edit("b", "mine too")
+                phone.server.has(Note("a", 3, "theirs"), Note("b", 4, deletedAt = 99))
+                phone.catchUp() shouldBe done
+                phone.shown() shouldBe mapOf("a" to "mine", "b" to "mine too")
+                phone.cursor() shouldBe 4
+            }
+
+            test("an edit made while the page was on its way counts too") {
+                val phone = phone()
+                phone.server.has(Note("a", 1, "theirs"))
+                phone.server.beforeAnswer = { phone.edit("a", "mine") }
+                phone.catchUp()
+                phone.shown() shouldBe mapOf("a" to "mine")
+            }
+
+            test("it counts after signing out as well, when nothing is being sent") {
+                val phone = phone()
+                phone.edit("a", "mine")
+                phone.outbox.signedInAs(null)
+                phone.server.has(Note("a", 1, "theirs"))
+                phone.catchUp()
+                phone.shown() shouldBe mapOf("a" to "mine")
+            }
+
+            test("a row can depend on the edits of other items") {
+                val phone = phone()
+                val covers = SyncDomain(phone.notes.key, phone.table, editsOf = { setOf(ItemRef("notes", "cover of $it")) })
+                phone.edit("cover of a", "mine")
+                phone.edit("b", "mine")
+                phone.server.has(Note("a", 1, "theirs"), Note("b", 2, "theirs"))
+                phone.catchUp(covers)
+                phone.shown() shouldBe mapOf("cover of a" to "mine", "b" to "theirs")
+            }
+
+            test("a given-up edit doesn't hold the server's version back") {
+                val phone = phone()
+                phone.server.has(Note("a", 1, "A"))
+                phone.catchUp()
+                phone.edit("a", "mine")
+                phone.verdict = refused
+                phone.outbox.sendWave().givenUp shouldBe 1
+                phone.server.has(Note("a", 2, "theirs"))
+                phone.catchUp()
+                phone.shown() shouldBe mapOf("a" to "theirs")
+            }
+        }
+
+        context("a row that can't be used") {
+            test("one that can't be read is noted, the others are saved, and the cursor moves on") {
+                val phone = phone()
+                phone.table.rows["b"] = Note("b", 1, "as it was")
+                phone.server.has(Note("a", 2, "A"), Note("c", 4, "C"))
+                phone.server.hasText("b", 3, unreadable("b"))
+                phone.catchUp() shouldBe done
+                phone.shown() shouldBe mapOf("a" to "A", "b" to "as it was", "c" to "C")
+                phone.cursor() shouldBe 4
+                val noted = phone.passedOver().single()
+                noted.itemId shouldBe "b"
+                noted.appVersion shouldBe "1.0"
+            }
+
+            test("one without a readable id is noted without it") {
+                for (text in [GIBBERISH, "[]", "{}", """{"id":null}""", """{"id":{}}"""]) {
+                    val phone = phone()
+                    phone.server.hasText("x", 1, text)
+                    phone.catchUp() shouldBe done
+                    phone.passedOver().map { it.itemId } shouldBe [null]
+                    phone.cursor() shouldBe 1
+                }
+            }
+
+            test("one that can't be saved or removed is noted as well") {
+                val phone = phone()
+                phone.table.rows["b"] = Note("b", 1, "B")
+                phone.table.refuses = setOf("a", "b")
+                phone.server.has(Note("a", 2, "A"), Note("b", 3, deletedAt = 99), Note("c", 4, "C"))
+                phone.catchUp() shouldBe done
+                phone.shown() shouldBe mapOf("b" to "B", "c" to "C")
+                phone.passedOver().map { it.itemId } shouldBe ["a", "b"]
+                phone.passedOver().map { it.error }.distinct() shouldBe ["IllegalStateException"]
+            }
+
+            test("the note goes once the row comes in a form that works") {
+                val phone = phone()
+                phone.server.hasText("a", 1, unreadable("a"))
+                phone.server.hasText("b", 2, unreadable("b"))
+                phone.catchUp()
+                phone.server.has(Note("a", 3, "A"))
+                phone.catchUp()
+                phone.passedOver().map { it.itemId } shouldBe ["b"]
+            }
+        }
+
+        context("reading everything") {
+            test("what the server no longer has goes, and the rest is brought up to date") {
+                val phone = phone()
+                phone.server.has(Note("a", 1, "A"), Note("b", 2, "B"), Note("c", 3, "C"))
+                phone.catchUp()
+                phone.server.forgets("b")
+                phone.server.has(Note("d", 4, "D"))
+                phone.readAll() shouldBe done
+                phone.shown() shouldBe mapOf("a" to "A", "c" to "C", "d" to "D")
+                phone.cursor() shouldBe 4
+            }
+
+            test("if it is cut short, nothing is removed and the cursor stays") {
+                val phone = phone()
+                phone.server.has(Note("a", 1, "A"), Note("b", 2, "B"), Note("c", 3, "C"), Note("d", 4, "D"))
+                phone.catchUp()
+                phone.server.forgets("a")
+                phone.server.answer = { since -> if (since > 0) SyncResult.Failure(Offline) else null }
+                phone.readAll() shouldBe SyncResult.Failure(Offline)
+                phone.shown().keys shouldBe setOf("a", "b", "c", "d")
+                phone.cursor() shouldBe 4
+            }
+
+            test("a server with nothing leaves nothing, and the next pull starts from the beginning") {
+                val phone = phone()
+                phone.server.has(Note("a", 1, "A"))
+                phone.catchUp()
+                phone.server.forgets("a")
+                phone.readAll() shouldBe done
+                phone.shown().shouldBeEmpty()
+                phone.cursor() shouldBe 0
+            }
+
+            test("what Ann made or changed and the server has not accepted stays") {
+                val phone = phone()
+                phone.server.has(Note("a", 1, "A"), Note("b", 2, "B"))
+                phone.catchUp()
+                phone.edit("a", "changed")
+                phone.edit("new", "made here", EditKind.CREATE)
+                phone.table.rows["refused"] = Note("refused", 0, "made here, refused")
+                for (id in ["a", "b"]) phone.server.forgets(id)
+                phone.readAll() shouldBe done
+                phone.shown().keys shouldBe setOf("a", "new", "refused")
+            }
+
+            test("a row that came but can't be read counts as there") {
+                val phone = phone()
+                phone.server.has(Note("a", 1, "A"), Note("b", 2, "B"))
+                phone.catchUp()
+                phone.server.hasText("a", 3, unreadable("a"))
+                phone.server.forgets("b")
+                phone.readAll() shouldBe done
+                phone.shown() shouldBe mapOf("a" to "A")
+            }
+
+            test("if a row came without a readable id, nothing is removed, because it could be any of them") {
+                val phone = phone()
+                phone.server.has(Note("a", 1, "A"), Note("b", 2, "B"))
+                phone.catchUp()
+                phone.server.hasText("a", 3, GIBBERISH)
+                phone.server.forgets("b")
+                phone.readAll() shouldBe done
+                phone.shown().keys shouldBe setOf("a", "b")
+                phone.passedOver().map { it.itemId } shouldBe [null]
+            }
+
+            test("once every row has a readable id, the note without one goes") {
+                val phone = phone()
+                phone.server.hasText("a", 1, GIBBERISH)
+                phone.catchUp()
+                phone.server.has(Note("a", 2, "A"))
+                phone.catchUp()
+                phone.passedOver().map { it.itemId } shouldBe [null]
+                phone.readAll()
+                phone.passedOver().shouldBeEmpty()
+            }
+
+            test("a row that arrived or changed in the meantime is not removed") {
+                val phone = phone()
+                phone.table.rows["changed"] = Note("changed", 1, "old")
+                phone.server.has(Note("a", 2, "A"))
+                phone.server.beforeAnswer = {
+                    phone.table.rows["changed"] = Note("changed", 3, "new")
+                    phone.table.rows["arrived"] = Note("arrived", 4, "new")
+                }
+                phone.readAll() shouldBe done
+                phone.shown().keys shouldBe setOf("a", "changed", "arrived")
+            }
+
+            test("a row that can't be removed is noted, and the others go") {
+                val phone = phone()
+                phone.server.has(Note("a", 1, "A"), Note("b", 2, "B"))
+                phone.catchUp()
+                phone.table.refuses = setOf("a")
+                for (id in ["a", "b"]) phone.server.forgets(id)
+                phone.readAll() shouldBe done
+                phone.shown().keys shouldBe setOf("a")
+                phone.passedOver().map { it.itemId } shouldBe ["a"]
+            }
+        }
+    })

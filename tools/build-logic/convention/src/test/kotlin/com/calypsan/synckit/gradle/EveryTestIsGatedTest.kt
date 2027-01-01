@@ -56,6 +56,8 @@ class EveryTestIsGatedTest {
     private companion object {
         val RUNNERS =
             mapOf(
+                "client/src/commonTest" to ":client:jvmTest",
+                "client-testing/src/commonTest" to ":client-testing:jvmTest",
                 "contract/src/commonTest" to ":contract:jvmTest",
                 "contract/src/jvmTest" to ":contract:jvmTest",
                 "outbox/src/commonTest" to ":outbox:jvmTest",

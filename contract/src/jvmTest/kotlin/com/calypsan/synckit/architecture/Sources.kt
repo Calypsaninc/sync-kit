@@ -10,7 +10,7 @@ import java.io.File
  * so a module that appears, moves or disappears fails by name instead of quietly falling out of scope.
  */
 internal val EXPECTED_MODULES: List<String> =
-    ["contract", "outbox", "outbox-room", "outbox-room-sample", "outbox-testing"]
+    ["client", "client-testing", "contract", "outbox", "outbox-room", "outbox-room-sample", "outbox-testing"]
 
 /** Source sets compiled for more than the JVM, where a JVM-only API cannot be used. */
 private val SHARED_SOURCE_SETS =

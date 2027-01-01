@@ -64,7 +64,7 @@ class DependentEditsTest :
                 device.answer = { accepted }
                 device.createEntry()
                 val _ = device.outbox.sendWave()
-                device.outbox.isWaiting(list) shouldBe false
+                device.outbox.isWaiting("ann", list) shouldBe false
             }
         }
 
@@ -85,7 +85,7 @@ class DependentEditsTest :
                     [listUpdate, entryId, entryUpdate]
                 device.outbox.repairs().map { it.item } shouldContainExactlyInAnyOrder
                     [list, ItemRef("notes", "other")]
-                device.outbox.isWaiting(entry) shouldBe true
+                device.outbox.isWaiting("ann", entry) shouldBe true
                 device.sent shouldBe ["\"list\"", "\"elsewhere\""]
             }
 

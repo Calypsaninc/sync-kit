@@ -105,14 +105,16 @@ val everyHostChecks =
     listOf(
         "ktlintCheck",
         "detekt",
+        ":client:jvmTest",
+        ":client-testing:jvmTest",
         ":contract:jvmTest",
         ":outbox:jvmTest",
         ":outbox-room-sample:jvmTest",
         ":outbox-testing:jvmTest",
     )
 
-val library = listOf(":contract", ":outbox", ":outbox-room", ":outbox-testing")
-val tested = listOf(":contract", ":outbox", ":outbox-room-sample", ":outbox-testing")
+val library = listOf(":client", ":client-testing", ":contract", ":outbox", ":outbox-room", ":outbox-testing")
+val tested = listOf(":client", ":client-testing", ":contract", ":outbox", ":outbox-room-sample", ":outbox-testing")
 
 // The JVM lane can pass on code that is not common. These targets compile on every host.
 val everyHostCompiles =

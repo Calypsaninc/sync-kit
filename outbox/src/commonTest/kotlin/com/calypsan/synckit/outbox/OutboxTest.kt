@@ -257,7 +257,7 @@ class OutboxTest :
                 val id = device.edit("hello")
                 device.answer = { throw CancellationException("stopped") }
                 shouldThrow<CancellationException> { device.outbox.sendWave() }
-                device.outbox.isWaiting(n1) shouldBe true
+                device.outbox.isWaiting("ann", n1) shouldBe true
                 device.outbox
                     .waiting()
                     .first()
@@ -317,7 +317,7 @@ class OutboxTest :
                 val id = device.edit("pay", kind = EditKind.CREATE, channel = payments)
                 val item = ItemRef("payments", "n1")
                 device.answer = {
-                    device.outbox.isWaiting(item) shouldBe true
+                    device.outbox.isWaiting("ann", item) shouldBe true
                     throw CancellationException("the app was closed")
                 }
                 shouldThrow<CancellationException> { device.outbox.sendWave() }
@@ -613,11 +613,11 @@ class OutboxTest :
             test("the server's version may replace the item once no edit of it is waiting") {
                 val device = device()
                 device.edit("hello")
-                device.outbox.isWaiting(n1) shouldBe true
-                device.outbox.isWaiting(ItemRef("notes", "n2")) shouldBe false
+                device.outbox.isWaiting("ann", n1) shouldBe true
+                device.outbox.isWaiting("ann", ItemRef("notes", "n2")) shouldBe false
                 device.answer = { failing(FailureMeaning.REFUSED) }
                 val _ = device.outbox.sendWave()
-                device.outbox.isWaiting(n1) shouldBe false
+                device.outbox.isWaiting("ann", n1) shouldBe false
             }
 
             test("it is forgotten 30 days after its last try, and not before") {

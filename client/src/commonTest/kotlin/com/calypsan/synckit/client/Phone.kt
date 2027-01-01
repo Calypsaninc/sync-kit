@@ -1,0 +1,152 @@
+package com.calypsan.synckit.client
+
+import com.calypsan.synckit.client.testing.InMemoryProgressStore
+import com.calypsan.synckit.contract.FailureMeaning
+import com.calypsan.synckit.contract.SyncDomainKey
+import com.calypsan.synckit.contract.SyncFailure
+import com.calypsan.synckit.contract.SyncPage
+import com.calypsan.synckit.contract.SyncPayload
+import com.calypsan.synckit.contract.SyncResult
+import com.calypsan.synckit.outbox.EditKind
+import com.calypsan.synckit.outbox.Outbox
+import com.calypsan.synckit.outbox.OutboxChannel
+import com.calypsan.synckit.outbox.testing.InMemoryOutboxStore
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.builtins.serializer
+import kotlinx.serialization.json.Json
+import kotlin.time.Clock
+
+@Serializable
+internal data class Note(
+    override val id: String,
+    override val revision: Long,
+    val text: String = "",
+    override val deletedAt: Long? = null,
+) : SyncPayload
+
+internal object Offline : SyncFailure {
+    override val code: String get() = "OFFLINE"
+    override val meaning: FailureMeaning get() = FailureMeaning.NOT_DELIVERED
+}
+
+/** The app's table of notes. [refuses] names the ids it can't write. */
+internal class NoteTable : MirrorTable<Note> {
+    val rows = mutableMapOf<String, Note>()
+    var refuses = emptySet<String>()
+
+    override suspend fun save(row: Note) {
+        check(row.id !in refuses) { "can't write ${row.id}" }
+        rows[row.id] = row
+    }
+
+    override suspend fun remove(id: String) {
+        check(id !in refuses) { "can't remove $id" }
+        val _ = rows.remove(id)
+    }
+
+    override suspend fun revisionOf(id: String): Long? = rows[id]?.revision
+
+    override suspend fun revisions(): Map<String, Long> = rows.mapValues { it.value.revision }
+}
+
+/** A server whose rows are kept as the text it sends, so a test can make one that can't be read. */
+internal class FakeServer : SyncServer {
+    private val rows = mutableMapOf<String, Pair<Long, String>>()
+
+    /** What was asked for: the revision each request started from. */
+    val asked = mutableListOf<Long>()
+
+    /** Runs before each answer, with the number of the request. */
+    var beforeAnswer: suspend (Int) -> Unit = {}
+
+    /** Answers in place of the server when it gives something. */
+    var answer: (since: Long) -> SyncResult<SyncPage>? = { null }
+
+    fun has(vararg notes: Note) {
+        for (note in notes) hasText(note.id, note.revision, Json.encodeToString(note))
+    }
+
+    fun hasText(
+        key: String,
+        revision: Long,
+        text: String,
+    ) {
+        rows[key] = revision to text
+    }
+
+    fun forgets(key: String) {
+        val _ = rows.remove(key)
+    }
+
+    override suspend fun pull(
+        domain: String,
+        since: Long,
+        limit: Int,
+    ): SyncResult<SyncPage> {
+        asked += since
+        beforeAnswer(asked.size)
+        answer(since)?.let { return it }
+        val newer = rows.values.filter { [revision, _] -> revision > since }.sortedBy { [revision, _] -> revision }
+        val page = newer.take(limit)
+        return SyncResult.Success(
+            SyncPage(
+                domain = domain,
+                items = page.map { [_, text] -> text },
+                nextCursor = page.lastOrNull()?.first,
+                hasMore = newer.size > limit,
+            ),
+        )
+    }
+}
+
+/** Ann's phone, which gets two rows at a time. */
+internal class Phone(
+    appVersion: String = "1.0",
+) {
+    val server = FakeServer()
+    val table = NoteTable()
+    val store = InMemoryProgressStore()
+    val notes = SyncDomain(SyncDomainKey("notes", Note.serializer()), table)
+    private val channel = OutboxChannel("notes", String.serializer(), EditKind.entries.toSet(), isSafeToRepeat = true)
+    private var ids = 0
+
+    /** What the server says to an edit. */
+    var verdict: SyncResult<Unit> = SyncResult.Success(Unit)
+
+    val outbox =
+        Outbox(
+            store = InMemoryOutboxStore(),
+            channels = [channel],
+            sender = { verdict },
+            json = Json,
+            clock = Clock.System,
+            newId = { "id${++ids}" },
+        )
+
+    val client = SyncClient(server, store, outbox, Json, appVersion, pageSize = 2)
+
+    suspend fun catchUp(domain: SyncDomain<Note> = notes) = client.catchUp("ann", domain)
+
+    suspend fun readAll() = client.readAll("ann", notes)
+
+    /** Ann changes a note, or makes one, without the server knowing yet. */
+    suspend fun edit(
+        id: String,
+        text: String,
+        kind: EditKind = EditKind.UPDATE,
+    ) {
+        val _ =
+            outbox.edit("ann", channel, id, text, kind) {
+                table.rows[id] = Note(id, table.rows[id]?.revision ?: 0, text)
+            }
+    }
+
+    /** What Ann sees: each note's text by id. */
+    fun shown(): Map<String, String> = table.rows.mapValues { it.value.text }
+
+    suspend fun cursor() = store.cursor("ann", "notes")
+
+    suspend fun passedOver() = store.passedOver("ann", "notes")
+}
+
+internal suspend fun phone(appVersion: String = "1.0") = Phone(appVersion).apply { outbox.signedInAs("ann") }
