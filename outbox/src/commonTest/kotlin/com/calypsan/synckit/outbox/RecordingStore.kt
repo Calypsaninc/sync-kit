@@ -10,6 +10,9 @@ internal class RecordingStore(
     /** Runs before everybody else's edits are removed. */
     var beforeCleanUp: suspend (owner: String) -> Unit = {}
 
+    /** Runs before edits are read. */
+    var beforeRead: (EditState) -> Unit = {}
+
     private val calls = mutableListOf<Pair<String, Int>>()
     private var transactions = 0
     private var current = NONE
@@ -60,6 +63,7 @@ internal class RecordingStore(
         state: EditState,
     ): List<QueuedEdit> {
         note("read $state")
+        beforeRead(state)
         return store.edits(owner, state)
     }
 

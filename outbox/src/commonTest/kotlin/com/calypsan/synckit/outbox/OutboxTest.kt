@@ -496,6 +496,22 @@ class OutboxTest :
                 device.stored(id).lastTriedAt shouldBe before.lastTriedAt
             }
 
+            test("a new edit of the item is still that reason if the queue can't be read at first") {
+                val store = RecordingStore(InMemoryOutboxStore())
+                val device = Device(store).signIn()
+                device.edit("first")
+                device.haveTrouble(1)
+                device.answer = { accepted }
+                device.edit("second")
+                store.beforeRead = { state -> check(state != EditState.WAITING) { "the disk is broken" } }
+                shouldThrow<IllegalStateException> { device.outbox.sendWave() }
+                store.beforeRead = {}
+                device.now -= 1.seconds
+                device.outbox
+                    .sendWave()
+                    .sent.size shouldBe 1
+            }
+
             test("a new edit of the item is reason to try the waiting one at once") {
                 val device = device()
                 device.edit("first")
