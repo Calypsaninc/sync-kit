@@ -3,6 +3,7 @@ package com.calypsan.synckit.client
 import com.calypsan.synckit.contract.SyncError
 import com.calypsan.synckit.contract.SyncResult
 import com.calypsan.synckit.outbox.Outbox
+import com.calypsan.synckit.outbox.Wave
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -20,9 +21,11 @@ import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Duration.Companion.seconds
 
 /**
- * Keeps the device up to date for as long as the app wants it to: it runs the [client] when there is reason to.
+ * Keeps the device and the server up to date with each other for as long as the app wants it to: it runs the [client] and
+ * sends what is in the [outbox] when there is reason to.
  *
- * It does one thing at a time. What is asked for meanwhile waits, and is then done together.
+ * It fetches one thing at a time. What is asked for meanwhile waits, and is then done together. Sending goes on beside it,
+ * so that a long first sync doesn't hold up an edit.
  *
  * Use one for the whole app, so that nothing else calls the [client] at the same time.
  */
@@ -47,6 +50,8 @@ class SyncLoop(
 
     /** A pass that asked what changed, begun when there had been [request] requests. */
     private data class Pass(
+        /** Tells two passes with the same outcome apart. */
+        val number: Long,
         val request: Long,
         val result: SyncResult<Unit>,
     )
@@ -57,6 +62,9 @@ class SyncLoop(
      * It asks the server what changed at once, then after each [syncNow], and regularly. Items whose edit is over are
      * read as soon as that happens. What didn't work is tried again after 5 seconds, then after longer and longer. Call
      * [syncNow] when a connection comes back, so that it doesn't wait for that.
+     *
+     * An edit is sent as soon as it is made. At the start, and after the server could not be reached, what is new is
+     * fetched first, unless that takes more than 10 seconds.
      */
     suspend fun run(person: String): Nothing =
         runs.withLock {
@@ -67,13 +75,15 @@ class SyncLoop(
                         requests.tick()
                     }
                 }
+                val earlier = lastPass.value
+                launch { keepSending(earlier) }
                 keepUp(person)
             }
         }
 
     /**
      * Brings the device up to date now, and returns how that went. Only a pass that began after this call counts, so on
-     * success everything the server had by then is here.
+     * success everything the server had by then is here. It says nothing about edits still to be sent.
      *
      * It waits for as long as nothing [run]s.
      */
@@ -93,7 +103,7 @@ class SyncLoop(
             val readAgain = attempt { client.readAgain(person, domains) }
             val result = if (isFull) firstFailure(readAgain, catchUp(person)) else readAgain
             if (isFull) {
-                lastPass.value = Pass(request, result)
+                lastPass.value = Pass(number = (lastPass.value?.number ?: 0) + 1, request = request, result = result)
                 answered = request
             }
             wait = if (result is SyncResult.Failure) waitAfter(wait) else null
@@ -113,6 +123,47 @@ class SyncLoop(
                     .first { it }
             }
     }
+
+    /** Sends edits as they come. The first time, once there has been a pass after the [earlier] one. */
+    private suspend fun keepSending(earlier: Pass?): Nothing {
+        // Nobody knows yet whether the server can be reached.
+        var isCutOff = true
+        awaitPass(after = earlier)
+        while (true) {
+            // Read before the work: what comes in during it is not covered by it.
+            val work = outbox.newWork.value
+            val pass = lastPass.value
+            val isBack = isCutOff && pass?.result is SyncResult.Success
+            val wave = sendWave(ignoringWaits = isBack)
+            val wasCutOff = isCutOff
+            isCutOff = wave.unanswered > 0
+            // Only the first time, or the two would keep each other going while fetching works and sending doesn't.
+            if (isCutOff && !wasCutOff) requests.tick()
+            if (wave.gotSomewhere()) continue
+            val _ =
+                withTimeoutOrNull(wave.retryIn ?: Duration.INFINITE) {
+                    combine(outbox.newWork, lastPass) { newWork, newPass -> newWork != work || newPass != pass }
+                        .first { it }
+                }
+            if (isCutOff && lastPass.value == pass) {
+                requests.tick()
+                awaitPass(after = pass)
+            }
+        }
+    }
+
+    /** Waits until there has been a pass after this one, but not so long that an edit is held up by a long one. */
+    private suspend fun awaitPass(after: Pass?) {
+        val _ = withTimeoutOrNull(FETCHES_FIRST_FOR) { lastPass.first { it != after } }
+    }
+
+    private suspend fun sendWave(ignoringWaits: Boolean): Wave =
+        when (val outcome = attempt { SyncResult.Success(outbox.sendWave(ignoringWaits)) }) {
+            is SyncResult.Success -> outcome.value
+
+            // The queue itself can't be read or written, such as when the device is full.
+            is SyncResult.Failure -> Wave(retryIn = AFTER_QUEUE_TROUBLE)
+        }
 
     /** Doubles each time. The regular look at the server sees to it that no wait gets longer than that. */
     private fun waitAfter(last: Duration?): Duration = if (last == null) FIRST_WAIT else last * 2
@@ -136,6 +187,8 @@ class SyncLoop(
 
     private companion object {
         val FIRST_WAIT = 5.seconds
+        val FETCHES_FIRST_FOR = 10.seconds
+        val AFTER_QUEUE_TROUBLE = 1.minutes
     }
 }
 
@@ -143,5 +196,8 @@ private fun firstFailure(
     one: SyncResult<Unit>,
     other: SyncResult<Unit>,
 ): SyncResult<Unit> = if (one is SyncResult.Failure) one else other
+
+/** Whether another wave could send more at once: an edit that is out of the way lets the one behind it go. */
+private fun Wave.gotSomewhere(): Boolean = stillWaiting > 0 && (sent.isNotEmpty() || givenUp > 0)
 
 private fun MutableStateFlow<Long>.tick() = update { it + 1 }

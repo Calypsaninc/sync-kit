@@ -3,10 +3,18 @@ package com.calypsan.synckit.client
 import com.calypsan.synckit.contract.FailureMeaning
 import com.calypsan.synckit.contract.SyncDomainKey
 import com.calypsan.synckit.contract.SyncError
+import com.calypsan.synckit.contract.SyncFailure
 import com.calypsan.synckit.contract.SyncResult
+import com.calypsan.synckit.outbox.EditState
+import com.calypsan.synckit.outbox.OutboxStore
+import com.calypsan.synckit.outbox.QueuedEdit
+import com.calypsan.synckit.outbox.testing.InMemoryOutboxStore
 import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.core.spec.style.FunSpec
+import io.kotest.core.test.testCoroutineScheduler
 import io.kotest.matchers.collections.shouldBeEmpty
+import io.kotest.matchers.comparables.shouldBeGreaterThan
+import io.kotest.matchers.comparables.shouldBeLessThan
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.types.shouldBeInstanceOf
 import kotlinx.coroutines.CompletableDeferred
@@ -15,12 +23,15 @@ import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.Json
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Duration.Companion.seconds
+import kotlin.time.Instant
+import kotlin.time.asClock
 
 private val done = SyncResult.Success(Unit)
 
@@ -31,6 +42,36 @@ private val aMoment = 1.milliseconds
 
 /** A second kind of thing in the app. The server answers for it with the same rows. */
 private fun labels() = SyncDomain(SyncDomainKey("tags", Note.serializer()), MemoryTable())
+
+private object Trouble : SyncFailure {
+    override val code: String get() = "TROUBLE"
+    override val meaning: FailureMeaning get() = FailureMeaning.SERVER_TROUBLE
+}
+
+/** A queue that can't be read while [isBroken]. */
+private class BrokenStore(
+    private val edits: OutboxStore = InMemoryOutboxStore(),
+) : OutboxStore by edits {
+    var isBroken = false
+
+    override suspend fun edits(
+        owner: String,
+        state: EditState,
+    ): List<QueuedEdit> {
+        check(!isBroken) { "the disk is full" }
+        return edits.edits(owner, state)
+    }
+}
+
+private fun Phone.goOffline() {
+    server.changesAnswer = { offline }
+    verdict = offline
+}
+
+private fun Phone.comeBack() {
+    server.changesAnswer = { null }
+    verdict = done
+}
 
 /** Runs [block] while the phone syncs, and stops it afterwards. */
 private suspend fun Phone.syncing(
@@ -310,6 +351,207 @@ class SyncLoopTest :
                     phone.server.read.shouldBeEmpty()
                     phone.owed() shouldBe ["a"]
                 }
+            }
+        }
+
+        context("sending") {
+            test("an edit is sent as soon as it is made, and then read again") {
+                val phone = phone()
+                phone.syncing {
+                    phone.onSend = { phone.server.has(Note("a", 1, "as the server has it")) }
+                    phone.edit("a", "mine")
+                    delay(aMoment)
+                    phone.sent shouldBe ["a"]
+                    phone.shown() shouldBe mapOf("a" to "as the server has it")
+                }
+            }
+
+            test("edits of one item follow each other without a wait") {
+                val phone = phone()
+                repeat(3) { phone.edit("a", "mine") }
+                phone.syncing { phone.sent shouldBe ["a", "a", "a"] }
+            }
+
+            test("one that is refused lets the next one of its item go at once") {
+                val phone = phone()
+                phone.onSend = { phone.verdict = if (phone.sent.size == 1) SyncResult.Failure(SyncError.NotFound("notes", "a")) else done }
+                repeat(2) { phone.edit("a", "mine") }
+                phone.syncing {
+                    phone.sent shouldBe ["a", "a"]
+                    phone.outbox
+                        .waiting()
+                        .first()
+                        .shouldBeEmpty()
+                }
+            }
+
+            test("what was made before it started is sent after the first look at the server") {
+                val phone = phone()
+                phone.server.has(Note("b", 1, "B"))
+                phone.edit("a", "mine")
+                phone.syncing {
+                    phone.sent shouldBe ["a"]
+                    phone.shownWhenSent.last() shouldBe setOf("a", "b")
+                }
+            }
+
+            test("a long first sync holds an edit up for 10 seconds at most") {
+                val phone = phone()
+                phone.server.has(Note("b", 1, "B"))
+                phone.server.beforeAnswer = { awaitCancellation() }
+                phone.edit("a", "mine")
+                phone.syncing {
+                    delay(9.seconds)
+                    phone.sent.shouldBeEmpty()
+                    delay(1.seconds)
+                    phone.sent shouldBe ["a"]
+                    phone.edit("c", "mine")
+                    delay(aMoment)
+                    phone.sent shouldBe ["a", "c"]
+                }
+            }
+
+            test("with the connection back, what is new is fetched first and then the edits are sent") {
+                val phone = phone()
+                phone.syncing { loop ->
+                    phone.goOffline()
+                    phone.edit("a", "mine")
+                    delay(1.seconds)
+                    phone.comeBack()
+                    phone.server.has(Note("b", 1, "B"))
+                    loop.syncNow() shouldBe done
+                    delay(aMoment)
+                    phone.shownWhenSent.last() shouldBe setOf("a", "b")
+                    phone.outbox
+                        .waiting()
+                        .first()
+                        .shouldBeEmpty()
+                }
+            }
+
+            test("it finds out by itself that the connection is back") {
+                val phone = phone()
+                phone.syncing {
+                    phone.goOffline()
+                    phone.edit("a", "mine")
+                    delay(1.seconds)
+                    phone.comeBack()
+                    delay(5.seconds)
+                    phone.outbox
+                        .waiting()
+                        .first()
+                        .shouldBeEmpty()
+                }
+            }
+
+            test("a new edit is reason to see whether the connection is back, fetching first then too") {
+                val phone = phone()
+                phone.syncing {
+                    phone.goOffline()
+                    phone.edit("a", "mine")
+                    delay(40.seconds)
+                    phone.comeBack()
+                    phone.server.has(Note("b", 1, "B"))
+                    phone.edit("c", "mine")
+                    delay(aMoment)
+                    phone.shownWhenSent.last() shouldBe setOf("a", "b", "c")
+                    phone.outbox
+                        .waiting()
+                        .first()
+                        .shouldBeEmpty()
+                }
+            }
+
+            test("with the connection back, an edit that was waiting because of trouble doesn't wait any longer") {
+                val phone = phone(clock = testCoroutineScheduler.timeSource.asClock(Instant.fromEpochMilliseconds(0)))
+                phone.verdict = SyncResult.Failure(Trouble)
+                phone.syncing { loop ->
+                    phone.edit("a", "mine")
+                    delay(80.seconds)
+                    phone.goOffline()
+                    phone.edit("b", "mine")
+                    delay(1.seconds)
+                    phone.comeBack()
+                    loop.syncNow()
+                    delay(aMoment)
+                    phone.outbox
+                        .waiting()
+                        .first()
+                        .shouldBeEmpty()
+                }
+            }
+
+            test("trouble on the server's side is tried again when its wait is over") {
+                val phone = phone(clock = testCoroutineScheduler.timeSource.asClock(Instant.fromEpochMilliseconds(0)))
+                phone.verdict = SyncResult.Failure(Trouble)
+                phone.syncing {
+                    phone.edit("a", "mine")
+                    delay(1.seconds)
+                    phone.sent.size shouldBe 1
+                    phone.verdict = done
+                    delay(1.seconds + aMoment)
+                    phone.sent.size shouldBe 2
+                }
+            }
+
+            test("edits are sent even if fetching never works") {
+                val phone = phone()
+                phone.server.changesAnswer = { offline }
+                phone.syncing {
+                    phone.edit("a", "mine")
+                    delay(aMoment)
+                    phone.sent shouldBe ["a"]
+                }
+            }
+
+            test("while fetching keeps failing, each try is also one for the edits") {
+                val phone = phone()
+                phone.syncing {
+                    phone.goOffline()
+                    phone.edit("a", "mine")
+                    delay(30.seconds)
+                    phone.verdict = done
+                    delay(1.minutes)
+                    phone.outbox
+                        .waiting()
+                        .first()
+                        .shouldBeEmpty()
+                }
+            }
+
+            test("if only sending never gets through, neither is tried over and over") {
+                for (reason in [Offline, NoAnswer]) {
+                    val phone = phone()
+                    phone.verdict = SyncResult.Failure(reason)
+                    phone.syncing {
+                        phone.edit("a", "mine")
+                        delay(10.minutes)
+                        phone.sent.size shouldBeGreaterThan 1
+                        phone.sent.size shouldBeLessThan 15
+                        phone.server.askedWhatChanged.size shouldBeLessThan 15
+                    }
+                }
+            }
+
+            test("trouble with the queue itself doesn't end it") {
+                val edits = BrokenStore()
+                val phone = phone(edits = edits)
+                phone.syncing {
+                    edits.isBroken = true
+                    phone.edit("a", "mine")
+                    delay(1.seconds)
+                    edits.isBroken = false
+                    delay(1.minutes)
+                    phone.sent shouldBe ["a"]
+                }
+            }
+
+            test("stopped, it sends nothing more") {
+                val phone = phone()
+                phone.syncing {}
+                phone.edit("a", "mine")
+                delay(60.minutes)
+                phone.sent.shouldBeEmpty()
             }
         }
 
