@@ -7,6 +7,8 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlin.time.Duration
+import kotlin.time.Duration.Companion.seconds
 
 /** What [ask] comes to. An exception in the app's own code is a failure too, so that it doesn't end everything else. */
 internal suspend fun <T> attempt(ask: suspend () -> SyncResult<T>): SyncResult<T> =
@@ -25,6 +27,9 @@ internal suspend fun <T> attempt(ask: suspend () -> SyncResult<T>): SyncResult<T
 /** Whether nobody was there. Asking for something else could then take as long to find that out. */
 internal fun FailureMeaning.isUnreached(): Boolean =
     this == FailureMeaning.NOT_DELIVERED || this == FailureMeaning.NO_ANSWER
+
+/** How long to wait before the next try, after a wait of [last]: twice as long, or 5 seconds after the first failure. */
+internal fun waitAfter(last: Duration?): Duration = if (last == null) 5.seconds else last * 2
 
 /** The kind of error. Never its message, which may quote what somebody wrote. */
 internal fun Exception.name(): String = this::class.simpleName ?: "Exception"

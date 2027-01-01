@@ -27,7 +27,6 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.Json
-import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Duration.Companion.seconds
 import kotlin.time.Instant
@@ -36,9 +35,6 @@ import kotlin.time.asClock
 private val done = SyncResult.Success(Unit)
 
 private val offline = SyncResult.Failure(Offline)
-
-/** Long enough for everything that is due now, and for nothing that waits. */
-private val aMoment = 1.milliseconds
 
 /** A second kind of thing in the app. The server answers for it with the same rows. */
 private fun labels() = SyncDomain(SyncDomainKey("tags", Note.serializer()), MemoryTable())
@@ -68,29 +64,6 @@ private class BrokenStore(
         return edits.edits(owner, state)
     }
 }
-
-private fun Phone.goOffline() {
-    server.changesAnswer = { offline }
-    verdict = offline
-}
-
-private fun Phone.comeBack() {
-    server.changesAnswer = { null }
-    verdict = done
-}
-
-/** Runs [block] while the phone syncs, and stops it afterwards. */
-private suspend fun Phone.syncing(
-    loop: SyncLoop = loop(),
-    block: suspend (SyncLoop) -> Unit,
-) = coroutineScope {
-    val running = launch { loop.run("ann") }
-    delay(aMoment)
-    block(loop)
-    running.cancelAndJoin()
-}
-
-private fun Phone.loop(domains: List<SyncDomain<*>> = [notes]) = SyncLoop(client, outbox, domains)
 
 class SyncLoopTest :
     FunSpec({

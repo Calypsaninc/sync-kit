@@ -1,7 +1,9 @@
 package com.calypsan.synckit.client
 
+import com.calypsan.synckit.contract.SyncFrame
 import com.calypsan.synckit.contract.SyncPage
 import com.calypsan.synckit.contract.SyncResult
+import kotlinx.coroutines.flow.Flow
 
 /** The app's connection to its server. */
 interface SyncServer {
@@ -31,4 +33,16 @@ interface SyncServer {
         domain: String,
         ids: List<String>,
     ): SyncResult<SyncPage>
+
+    /**
+     * Opens a live connection, on which the server sends each change as it happens. Null if there is none to be had; the
+     * device then finds out at its next look.
+     *
+     * The first frame says that the server is listening, normally with a heartbeat: every change from then on has to come.
+     * So the server must send it after it has begun to listen, not before.
+     *
+     * The flow ends or throws when the connection does, also when it has gone silent: noticing that is up to the app's
+     * connection. Messages of the app's own can be picked out of the flow before it is returned.
+     */
+    fun live(): Flow<SyncFrame>? = null
 }

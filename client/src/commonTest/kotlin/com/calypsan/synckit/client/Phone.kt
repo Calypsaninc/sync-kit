@@ -2,8 +2,11 @@ package com.calypsan.synckit.client
 
 import com.calypsan.synckit.client.testing.InMemoryProgressStore
 import com.calypsan.synckit.contract.FailureMeaning
+import com.calypsan.synckit.contract.SyncControl
 import com.calypsan.synckit.contract.SyncDomainKey
+import com.calypsan.synckit.contract.SyncEvent
 import com.calypsan.synckit.contract.SyncFailure
+import com.calypsan.synckit.contract.SyncFrame
 import com.calypsan.synckit.contract.SyncPage
 import com.calypsan.synckit.contract.SyncPayload
 import com.calypsan.synckit.contract.SyncResult
@@ -12,10 +15,20 @@ import com.calypsan.synckit.outbox.Outbox
 import com.calypsan.synckit.outbox.OutboxChannel
 import com.calypsan.synckit.outbox.OutboxStore
 import com.calypsan.synckit.outbox.testing.InMemoryOutboxStore
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.emitAll
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.receiveAsFlow
+import kotlinx.coroutines.launch
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.builtins.serializer
 import kotlinx.serialization.json.Json
 import kotlin.time.Clock
+import kotlin.time.Duration.Companion.milliseconds
 
 @Serializable
 internal data class Note(
@@ -46,10 +59,16 @@ internal object NoAnswer : SyncFailure {
     override val meaning: FailureMeaning get() = FailureMeaning.NO_ANSWER
 }
 
+internal fun control(message: SyncControl) =
+    SyncFrame(SyncFrame.CONTROL, json = Json.encodeToString(SyncControl.serializer(), message))
+
 /** One of the app's tables. [refuses] names the ids it can't write. */
 internal class MemoryTable<T : SyncPayload> : MirrorTable<T> {
     val rows = mutableMapOf<String, T>()
     var refuses = emptySet<String>()
+
+    /** Whether it can't even be read. */
+    var isBroken = false
 
     override suspend fun save(row: T) {
         check(row.id !in refuses) { "can't write ${row.id}" }
@@ -61,7 +80,10 @@ internal class MemoryTable<T : SyncPayload> : MirrorTable<T> {
         val _ = rows.remove(id)
     }
 
-    override suspend fun revisionOf(id: String): Long? = rows[id]?.revision
+    override suspend fun revisionOf(id: String): Long? {
+        check(!isBroken) { "the disk is broken" }
+        return rows[id]?.revision
+    }
 
     override suspend fun revisions(): Map<String, Long> = rows.mapValues { it.value.revision }
 }
@@ -144,6 +166,46 @@ internal class FakeServer : SyncServer {
 
     /** The domains pages were asked of, in order. */
     val pulled = mutableListOf<String>()
+
+    /** Whether it has a live connection to offer. */
+    var isLive = false
+
+    /** How often one was asked for. */
+    var connections = 0
+
+    /** Runs before the server says that it is listening. May throw. */
+    var beforeListening: suspend () -> Unit = {}
+
+    private var wire = Channel<SyncFrame>()
+
+    override fun live(): Flow<SyncFrame>? =
+        flow {
+            connections++
+            beforeListening()
+            wire = Channel(Channel.UNLIMITED)
+            emit(control(SyncControl.Heartbeat))
+            emitAll(wire.receiveAsFlow())
+        }.takeIf { isLive }
+
+    /** Sends a change to [note], and only that: [has] is what makes it one of the server's rows. */
+    fun tells(note: Note) {
+        val event =
+            if (note.deletedAt == null) {
+                SyncEvent.Updated(note.id, note.revision, occurredAt = 0, payload = note)
+            } else {
+                SyncEvent.Deleted(note.id, note.revision, occurredAt = 0)
+            }
+        tells(SyncFrame("notes", note.revision, Json.encodeToString(SyncEvent.serializer(Note.serializer()), event)))
+    }
+
+    fun tells(frame: SyncFrame) {
+        val _ = wire.trySend(frame)
+    }
+
+    /** The live connection goes. */
+    fun hangsUp() {
+        val _ = wire.close()
+    }
 
     override suspend fun changes(cursors: Map<String, Long>): SyncResult<Set<String>> {
         askedWhatChanged += cursors
@@ -268,3 +330,29 @@ internal suspend fun phone(
     clock: Clock = Clock.System,
     edits: OutboxStore = InMemoryOutboxStore(),
 ) = Phone(appVersion, clock, edits).apply { outbox.signedInAs("ann") }
+
+/** Long enough for everything that is due now, and for nothing that waits. */
+internal val aMoment = 1.milliseconds
+
+internal fun Phone.loop(domains: List<SyncDomain<*>> = [notes]) = SyncLoop(client, outbox, domains)
+
+/** Runs [block] while the phone syncs, and stops it afterwards. */
+internal suspend fun Phone.syncing(
+    loop: SyncLoop = loop(),
+    block: suspend (SyncLoop) -> Unit,
+) = coroutineScope {
+    val running = launch { loop.run("ann") }
+    delay(aMoment)
+    block(loop)
+    running.cancelAndJoin()
+}
+
+internal fun Phone.goOffline() {
+    server.changesAnswer = { SyncResult.Failure(Offline) }
+    verdict = SyncResult.Failure(Offline)
+}
+
+internal fun Phone.comeBack() {
+    server.changesAnswer = { null }
+    verdict = SyncResult.Success(Unit)
+}

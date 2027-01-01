@@ -1,14 +1,19 @@
 package com.calypsan.synckit.client
 
 import com.calypsan.synckit.contract.FailureMeaning
+import com.calypsan.synckit.contract.SyncControl
 import com.calypsan.synckit.contract.SyncError
+import com.calypsan.synckit.contract.SyncEvent
 import com.calypsan.synckit.contract.SyncFailure
+import com.calypsan.synckit.contract.SyncFrame
 import com.calypsan.synckit.contract.SyncPage
 import com.calypsan.synckit.contract.SyncPayload
 import com.calypsan.synckit.contract.SyncResult
 import com.calypsan.synckit.outbox.Outbox
 import com.calypsan.synckit.outbox.Repair
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.Flow
+import kotlinx.serialization.KSerializer
 import kotlinx.serialization.descriptors.SerialDescriptor
 import kotlinx.serialization.descriptors.elementNames
 import kotlinx.serialization.json.Json
@@ -42,6 +47,66 @@ class SyncClient(
     /** How many rows to ask for at once. The server must be willing to give that many. */
     private val pageSize: Int = 100,
 ) {
+    /** See [SyncServer.live]. */
+    internal fun live(): Flow<SyncFrame>? = server.live()
+
+    /** Whether a message on the live connection says that there is something to fetch. */
+    internal fun isReasonToLook(message: SyncFrame): Boolean =
+        when (readOrNull(SyncControl.serializer(), message.json)) {
+            SyncControl.DataChanged, is SyncControl.CursorStale -> true
+
+            // What a person may see can't be found by looking for what changed. The rest asks for nothing.
+            is SyncControl.AccessChanged, is SyncControl.AppMessage, SyncControl.Heartbeat, null -> false
+        }
+
+    /**
+     * Brings changes from the live connection to [person]'s copy of [domain], by the same rules as a page. The cursor stays:
+     * only a page can say that there was nothing else.
+     *
+     * One that can't be read is skipped. The next page has it too, and notes it.
+     */
+    internal suspend fun <T : SyncPayload> receive(
+        person: String,
+        domain: SyncDomain<T>,
+        changes: List<SyncFrame>,
+    ) {
+        val events = changes.mapNotNull { readOrNull(SyncEvent.serializer(domain.key.serializer), it.json) }
+        store.inTransaction {
+            val cursor = store.cursor(person, domain.key.name)
+            val kept = keptRows(person, domain)
+            // One from before the cursor is history: its row may have been deleted since, with nothing left here to tell.
+            for (event in events.filter { it.revision > cursor }) {
+                when (event) {
+                    is SyncEvent.Created -> {
+                        put(person = person, domain = domain, row = event.payload, kept = kept)
+                    }
+
+                    is SyncEvent.Updated -> {
+                        put(person = person, domain = domain, row = event.payload, kept = kept)
+                    }
+
+                    is SyncEvent.Deleted -> {
+                        if (!domain.hasNewer(event.id, event.revision)) {
+                            removeGone(person = person, domain = domain, id = event.id, kept = kept)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private fun <R> readOrNull(
+        serializer: KSerializer<R>,
+        text: String,
+    ): R? =
+        try {
+            json.decodeFromString(serializer, text)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            null
+        }
+
     /** Those of [domains] in which the server has something newer than [person]'s copy. */
     internal suspend fun changed(
         person: String,
@@ -227,13 +292,22 @@ class SyncClient(
                 passOver(person = person, domain = domain, id = id, error = e.name())
                 return id
             }
-        val isOld = (domain.table.revisionOf(row.id) ?: 0) > row.revision
+        put(person = person, domain = domain, row = row, kept = kept)
+        return row.id
+    }
+
+    /** Brings [row] to the device, unless what is there is newer or among the [kept]. */
+    private suspend fun <T : SyncPayload> put(
+        person: String,
+        domain: SyncDomain<T>,
+        row: T,
+        kept: KeptRows,
+    ) {
         when {
-            isOld || row.id in kept.always -> Unit
+            domain.hasNewer(row.id, row.revision) || row.id in kept.always -> Unit
             row.deletedAt == null -> write(person, domain, row.id) { domain.table.save(row) }
             else -> removeGone(person = person, domain = domain, id = row.id, kept = kept)
         }
-        return row.id
     }
 
     /** Removes the row called [id], which the server doesn't have, unless it is among the [kept]. */
@@ -367,6 +441,12 @@ class SyncClient(
         override val meaning: FailureMeaning get() = FailureMeaning.UNREADABLE_ANSWER
     }
 }
+
+/** Whether the device has the row called [id] in a newer form than [revision]. */
+private suspend fun SyncDomain<*>.hasNewer(
+    id: String,
+    revision: Long,
+): Boolean = (table.revisionOf(id) ?: 0) > revision
 
 /** Whether this page ends above [cursor], or is the empty last one. */
 private fun SyncPage.leadsOnFrom(cursor: Long): Boolean {
