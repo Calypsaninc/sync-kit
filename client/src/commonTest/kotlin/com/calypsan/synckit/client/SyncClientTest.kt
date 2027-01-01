@@ -20,7 +20,10 @@ import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.serialization.KSerializer
+import kotlinx.serialization.descriptors.PrimitiveKind
+import kotlinx.serialization.descriptors.PrimitiveSerialDescriptor
 import kotlinx.serialization.encoding.Decoder
+import kotlinx.serialization.encoding.Encoder
 import kotlinx.serialization.json.Json
 import kotlin.time.Duration.Companion.seconds
 
@@ -235,6 +238,25 @@ class SyncClientTest :
                     phone.passedOver().map { it.itemId } shouldBe [null]
                     phone.cursor() shouldBe 1
                 }
+            }
+
+            test("one of a kind that is sent as plain text is noted without an id") {
+                val phone = phone()
+                val asText =
+                    object : KSerializer<Note> {
+                        override val descriptor = PrimitiveSerialDescriptor("NoteAsText", PrimitiveKind.STRING)
+
+                        override fun serialize(
+                            encoder: Encoder,
+                            value: Note,
+                        ) = encoder.encodeString(value.text)
+
+                        override fun deserialize(decoder: Decoder): Note = Note("a", 1, decoder.decodeString())
+                    }
+                phone.server.hasText("a", 1, """{"id":"a"}""")
+                phone.catchUp(SyncDomain(SyncDomainKey("notes", asText), phone.table)) shouldBe done
+                phone.passedOver().map { it.itemId } shouldBe [null]
+                phone.cursor() shouldBe 1
             }
 
             test("one that can't be saved or removed is noted as well") {

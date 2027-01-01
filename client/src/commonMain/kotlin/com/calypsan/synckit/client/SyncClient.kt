@@ -8,7 +8,7 @@ import com.calypsan.synckit.contract.SyncResult
 import com.calypsan.synckit.outbox.Outbox
 import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.descriptors.SerialDescriptor
-import kotlinx.serialization.encoding.CompositeDecoder
+import kotlinx.serialization.descriptors.elementNames
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -198,7 +198,7 @@ class SyncClient(
         text: String,
         form: SerialDescriptor,
     ): String? {
-        if (form.getElementIndex("id") == CompositeDecoder.UNKNOWN_NAME) return null
+        if ("id" !in form.elementNames) return null
         val element =
             try {
                 json.parseToJsonElement(text)
