@@ -8,6 +8,8 @@ import com.calypsan.synckit.contract.SyncResult
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlin.time.Clock
+import kotlin.time.Duration
+import kotlin.time.Duration.Companion.days
 
 /**
  * Takes the edits that devices send, and every other change to a synced row. A change made past it gets no revision, and
@@ -44,15 +46,14 @@ class SyncEdits(
      * The revision and `deletedAt` of the row it gives don't matter. A row that is as it was gets no new revision. A
      * deleted one is refused with [SyncError.Deleted], without asking [edit].
      *
-     * [edit] runs inside the transaction. It may read, but must not save anything or use this class: that would wait for
-     * its own turn, forever.
+     * [edit] runs inside the transaction. It may read other tables, but must not save anything.
      */
     suspend fun <T : SyncPayload> change(
         owner: String,
         editId: String,
         domain: ServedDomain<T>,
         itemId: String,
-        edit: suspend (current: T?) -> SyncResult<T>,
+        edit: (current: T?) -> SyncResult<T>,
     ): SyncResult<Unit> =
         once(owner, editId) {
             val current = domain.table.find(owner, itemId)
@@ -96,6 +97,53 @@ class SyncEdits(
             Taken(ACCEPTED, live.frameOf(domain, event))
         }
 
+    /**
+     * Removes the rows of [domains] that were deleted longer ago than [after], and forgets the edits accepted before that.
+     * Call it about once a day, with all the domains there are.
+     *
+     * A device that was away for longer reads the domains concerned again, because it can't be told what was deleted. An
+     * edit that such a device sends can bring a forgotten row back, if the app adds what isn't there.
+     */
+    suspend fun forgetDeleted(
+        domains: List<ServedDomain<*>>,
+        after: Duration = 90.days,
+    ) {
+        val before = now() - after.inWholeMilliseconds
+        for (domain in domains) {
+            inTurn {
+                for ([owner, revision] in domain.table.forgetDeleted(before)) {
+                    val name = domain.key.name
+                    // Deleted later doesn't always mean a higher revision: the clock may have been put back.
+                    if (revision > (store.forgottenUpTo(owner)[name] ?: 0)) {
+                        store.saveForgottenUpTo(owner, name, revision)
+                    }
+                }
+            }
+        }
+        inTurn { store.forgetEdits(before) }
+    }
+
+    /**
+     * Ends the restoring of a backup, before any device is answered: revisions given out since the backup will be given
+     * out again, for other changes. Under the new [name] devices notice, and read everything again. What they have that
+     * the backup doesn't is then gone, except for edits that were never sent.
+     *
+     * The [name] must never have been used before, not even after the backup was made, so take a random one.
+     */
+    suspend fun startNewHistory(name: String) {
+        try {
+            inTurn {
+                require(store.history() != name) { "The history is called $name already" }
+                store.saveHistory(name)
+            }
+        } finally {
+            // Even if something went wrong: it may have been saved after all.
+            live.askEverybodyToLook()
+        }
+    }
+
+    private suspend fun inTurn(block: () -> Unit) = turns.withLock { store.write(block) }
+
     /** What became of an edit: the [answer] to it, and what to tell devices if it changed something. */
     private data class Taken(
         val answer: SyncResult<Unit>,
@@ -109,17 +157,19 @@ class SyncEdits(
     private suspend fun once(
         owner: String,
         editId: String,
-        take: suspend () -> Taken,
+        take: () -> Taken,
     ): SyncResult<Unit> =
         turns.withLock {
             var taken: Taken? = null
             try {
                 taken =
-                    store.inTransaction {
+                    store.write {
                         if (store.isRemembered(owner, editId)) {
                             NOTHING_CHANGED
                         } else {
-                            take().also { if (it.answer is SyncResult.Success) store.remember(owner, editId) }
+                            take().also {
+                                if (it.answer is SyncResult.Success) store.remember(owner, editId, now())
+                            }
                         }
                     }
             } finally {
@@ -157,12 +207,12 @@ class SyncEdits(
 
     private fun now(): Long = clock.now().toEpochMilliseconds()
 
-    private suspend fun <T : SyncPayload> SourceTable<T>.find(
+    private fun <T : SyncPayload> SourceTable<T>.find(
         owner: String,
         itemId: String,
     ): T? = read(owner, [itemId]).firstOrNull()
 
-    private suspend fun <T : SyncPayload> SourceTable<T>.saveNext(
+    private fun <T : SyncPayload> SourceTable<T>.saveNext(
         owner: String,
         itemId: String,
         row: T,

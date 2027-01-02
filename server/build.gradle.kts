@@ -26,8 +26,9 @@ val anchors =
         "com.calypsan.synckit.server.SyncAnswersTest",
         "com.calypsan.synckit.server.SyncEditsTest",
         "com.calypsan.synckit.server.LiveUpdatesTest",
+        "com.calypsan.synckit.server.ForgettingTest",
     )
-failBelowDiscoveredTestCount("jvmTest", floor = 45, anchorSpecs = anchors)
+failBelowDiscoveredTestCount("jvmTest", floor = 58, anchorSpecs = anchors)
 if (HostManager.hostIsLinux) {
-    failBelowDiscoveredTestCount("linuxX64Test", floor = 45, anchorSpecs = anchors)
+    failBelowDiscoveredTestCount("linuxX64Test", floor = 58, anchorSpecs = anchors)
 }

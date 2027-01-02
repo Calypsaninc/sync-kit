@@ -28,7 +28,7 @@ private class Server(
         listOf("notes" to notes, "tags" to MemoryTable(emptyMap())).map { [name, table] ->
             ServedDomain(SyncDomainKey(name, Note.serializer()), table)
         }
-    val answers = SyncAnswers(domains, Json, mostAtOnce)
+    val answers = SyncAnswers(domains, MemoryStore([]), Json, mostAtOnce)
 }
 
 private fun SyncResult<SyncPage>.page(): SyncPage = shouldBeInstanceOf<SyncResult.Success<SyncPage>>().value
@@ -186,11 +186,11 @@ class SyncAnswersTest :
 
         test("two domains can't have the same name, and a page holds at least one row and can be asked for") {
             val notes = ServedDomain(SyncDomainKey("notes", Note.serializer()), MemoryTable(emptyMap()))
-            shouldThrow<IllegalArgumentException> { SyncAnswers([notes, notes], Json) }
-            val _ = SyncAnswers([notes], Json)
-            val _ = SyncAnswers([notes], Json, mostAtOnce = Int.MAX_VALUE - 1)
+            shouldThrow<IllegalArgumentException> { SyncAnswers([notes, notes], MemoryStore([]), Json) }
+            val _ = SyncAnswers([notes], MemoryStore([]), Json)
+            val _ = SyncAnswers([notes], MemoryStore([]), Json, mostAtOnce = Int.MAX_VALUE - 1)
             for (none in [0, Int.MAX_VALUE]) {
-                shouldThrow<IllegalArgumentException> { SyncAnswers([notes], Json, mostAtOnce = none) }
+                shouldThrow<IllegalArgumentException> { SyncAnswers([notes], MemoryStore([]), Json, mostAtOnce = none) }
             }
         }
     })

@@ -7,9 +7,9 @@ import com.calypsan.synckit.contract.SyncResult
 import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.core.spec.style.FunSpec
 import io.kotest.matchers.shouldBe
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.channels.Channel
@@ -161,22 +161,35 @@ class LiveUpdatesTest :
             hearing(server) { breakOff(server) } shouldBe [LOOK]
         }
 
+        test("an edit that was saved before it broke off counts once when it comes again, and is not told twice") {
+            for (trouble in [IllegalStateException("no answer"), CancellationException("stopped")]) {
+                val server = Editing()
+                hearing(server) {
+                    server.store.onSaved = { throw trouble }
+                    shouldThrow<IllegalStateException> { server.write("e1", "A") } shouldBe trouble
+                    server.store.onSaved = {}
+                    server.note() shouldBe Note("n", 1, "A")
+                    server.write("e1", "A") shouldBe SyncResult.Success(Unit)
+                    server.store.revision shouldBe 1
+                } shouldBe [LOOK]
+            }
+        }
+
         test("there has to be room for a change") {
             shouldThrow<IllegalArgumentException> { LiveUpdates(Json, mostWaiting = 0) }
         }
     })
 
+/** Saves an edit whose device goes before it hears of that. */
 private suspend fun breakOff(server: Editing) =
     coroutineScope {
-        val begun = CompletableDeferred<Unit>()
-        val stopped: Job =
-            launch {
-                val _ =
-                    server.edits.change("ann", "e9", server.notes, "n") {
-                        val _ = begun.complete(Unit)
-                        awaitCancellation()
-                    }
-            }
-        begun.await()
+        val saved = CompletableDeferred<Unit>()
+        server.store.onSaved = {
+            val _ = saved.complete(Unit)
+            awaitCancellation()
+        }
+        val stopped = launch { val _ = server.write("e9", "B") }
+        saved.await()
         stopped.cancelAndJoin()
+        server.store.onSaved = {}
     }

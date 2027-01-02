@@ -17,6 +17,7 @@ import kotlinx.serialization.json.Json
  */
 class SyncAnswers(
     domains: List<ServedDomain<*>>,
+    private val store: ServerStore,
     private val json: Json,
     /** The most rows or ids in one answer. Devices ask for 100 at a time unless the app says otherwise. */
     private val mostAtOnce: Int = 500,
@@ -33,16 +34,17 @@ class SyncAnswers(
     suspend fun changes(
         owner: String,
         cursors: Map<String, Long>,
-    ): Changes {
-        val changed =
-            buildSet {
-                for ([name, cursor] in cursors) {
-                    val table = domains[name]?.table ?: continue
-                    if (table.above(owner, since = cursor, limit = 1).isNotEmpty()) add(name)
+    ): Changes =
+        store.read {
+            val changed =
+                buildSet {
+                    for ([name, cursor] in cursors) {
+                        val table = domains[name]?.table ?: continue
+                        if (table.above(owner, since = cursor, limit = 1).isNotEmpty()) add(name)
+                    }
                 }
-            }
-        return Changes(changed)
-    }
+            Changes(changed, store.history(), store.forgottenUpTo(owner).filterKeys { it in cursors })
+        }
 
     /** The next rows of [owner]'s in [domain] above [since]: [limit] of them, or as many as the server gives at once. */
     suspend fun pull(
@@ -79,10 +81,12 @@ class SyncAnswers(
         owner: String,
         cursors: Map<String, Long>,
     ): Map<String, DomainDigest> =
-        buildMap {
-            for ([name, cursor] in cursors) {
-                val table = domains[name]?.table ?: continue
-                put(name, DigestComputer.compute(cursor, table.revisions(owner, upTo = cursor).toList()))
+        store.read {
+            buildMap {
+                for ([name, cursor] in cursors) {
+                    val table = domains[name]?.table ?: continue
+                    put(name, DigestComputer.compute(cursor, table.revisions(owner, upTo = cursor).toList()))
+                }
             }
         }
 
@@ -92,14 +96,14 @@ class SyncAnswers(
         limit: Int,
     ): SyncPage {
         // One more than is given tells whether there is more.
-        val found = table.above(owner, since, limit + 1)
+        val found = store.read { table.above(owner, since, limit + 1) }
         return pageOf(found.take(limit), hasMore = found.size > limit)
     }
 
     private suspend fun <T : SyncPayload> ServedDomain<T>.rows(
         owner: String,
         ids: List<String>,
-    ): SyncPage = pageOf(table.read(owner, ids), hasMore = false)
+    ): SyncPage = pageOf(store.read { table.read(owner, ids) }, hasMore = false)
 
     private fun <T : SyncPayload> ServedDomain<T>.pageOf(
         rows: List<T>,

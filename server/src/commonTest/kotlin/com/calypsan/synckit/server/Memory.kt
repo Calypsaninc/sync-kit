@@ -33,7 +33,7 @@ internal class MemoryTable(
         return rows.filterKeys { it.first == owner }.values.toList()
     }
 
-    override suspend fun above(
+    override fun above(
         owner: String,
         since: Long,
         limit: Int,
@@ -42,24 +42,30 @@ internal class MemoryTable(
         return of(owner).filter { it.revision > since }.sortedBy { it.revision }.take(limit)
     }
 
-    override suspend fun read(
+    override fun read(
         owner: String,
         ids: List<String>,
     ): List<Note> = of(owner).filter { it.id in ids }
 
-    override suspend fun revisions(
+    override fun revisions(
         owner: String,
         upTo: Long,
     ): Map<String, Long> =
         of(owner).filter { it.deletedAt == null && it.revision <= upTo }.associate { it.id to it.revision }
 
-    override suspend fun save(
+    override fun save(
         owner: String,
         row: Note,
     ) {
         rows = rows + ((owner to row.id) to row)
-        yield()
         saveTrouble?.let { throw it }
+    }
+
+    override fun forgetDeleted(before: Long): Map<String, Long> {
+        val [old, kept] = rows.entries.partition { [_, row] -> row.deletedAt.let { it != null && it < before } }
+        rows = kept.associate { it.toPair() }
+        saveTrouble?.let { throw it }
+        return old.groupBy({ it.key.first }, { it.value.revision }).mapValues { [_, revisions] -> revisions.max() }
     }
 
     override fun stamped(
@@ -71,55 +77,93 @@ internal class MemoryTable(
 
 /**
  * A store in memory, whose transactions also cover [tables]. Like a real database it makes callers wait, and it fails a
- * second transaction begun during the first, which would otherwise undo or mix up the work of both.
+ * second write begun during the first, which would otherwise undo or mix up the work of both.
  */
 internal class MemoryStore(
     private val tables: List<MemoryTable>,
 ) : ServerStore {
-    var revision = 0L
-        private set
+    private data class State(
+        val revision: Long = 0,
+        val edits: Map<Pair<String, String>, Long> = emptyMap(),
+        val forgotten: Map<Pair<String, String>, Long> = emptyMap(),
+        val history: String? = null,
+    )
 
-    private var remembered = emptySet<Pair<String, String>>()
+    private var state = State()
+    private var isWriting = false
     private var isOpen = false
 
-    override suspend fun <R> inTransaction(block: suspend () -> R): R {
-        check(!isOpen) { "Two transactions at once" }
-        isOpen = true
-        val before = Triple(revision, remembered, tables.map { it.rows })
-        var isDone = false
+    val revision: Long get() = state.revision
+
+    /** Runs when a write is over, but its caller doesn't know yet: a real database takes time to answer. */
+    var onSaved: suspend () -> Unit = { yield() }
+
+    override suspend fun <R> read(block: () -> R): R {
+        yield()
+        return block()
+    }
+
+    override suspend fun <R> write(block: () -> R): R {
+        check(!isWriting) { "Two writes at once" }
+        isWriting = true
         try {
-            return block().also { isDone = true }
+            yield()
+            val result = allOrNothing(block)
+            onSaved()
+            return result
         } finally {
-            if (!isDone) {
-                revision = before.first
-                remembered = before.second
-                tables.zip(before.third).forEach { [table, rows] -> table.rows = rows }
-            }
-            isOpen = false
+            isWriting = false
         }
     }
 
-    override suspend fun nextRevision(): Long {
-        check(isOpen) { "No transaction" }
-        revision += 1
-        yield()
+    private fun <R> allOrNothing(block: () -> R): R {
+        val before = state to tables.map { it.rows }
+        var isDone = false
+        isOpen = true
+        try {
+            return block().also { isDone = true }
+        } finally {
+            isOpen = false
+            if (!isDone) {
+                state = before.first
+                tables.zip(before.second).forEach { [table, rows] -> table.rows = rows }
+            }
+        }
+    }
+
+    private fun change(change: State.() -> State) {
+        check(isOpen) { "Not in a write" }
+        state = state.change()
+    }
+
+    override fun nextRevision(): Long {
+        change { copy(revision = revision + 1) }
         return revision
     }
 
-    override suspend fun isRemembered(
+    override fun isRemembered(
         owner: String,
         editId: String,
-    ): Boolean {
-        check(isOpen) { "No transaction" }
-        yield()
-        return owner to editId in remembered
-    }
+    ): Boolean = owner to editId in state.edits
 
-    override suspend fun remember(
+    override fun remember(
         owner: String,
         editId: String,
-    ) {
-        check(isOpen) { "No transaction" }
-        remembered = remembered + (owner to editId)
-    }
+        at: Long,
+    ) = change { copy(edits = edits + ((owner to editId) to at)) }
+
+    override fun forgetEdits(before: Long) = change { copy(edits = edits.filterValues { it >= before }) }
+
+    override fun forgottenUpTo(owner: String): Map<String, Long> =
+        state.forgotten.filterKeys { it.first == owner }.mapKeys { it.key.second }
+
+    override fun saveForgottenUpTo(
+        owner: String,
+        domain: String,
+        revision: Long,
+    ) = change { copy(forgotten = forgotten + ((owner to domain) to revision)) }
+
+    override fun history(): String? = state.history
+
+    override fun saveHistory(name: String) = change { copy(history = name) }
 }

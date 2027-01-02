@@ -9,7 +9,7 @@ import kotlin.time.Instant
 
 internal val NOT_THERE = SyncResult.Failure(SyncError.NotFound("notes", "n"))
 
-/** When everything happens. */
+/** When everything happens, unless a test lets time pass. */
 internal const val NOW = 1_000L
 
 /** A server that starts with nothing. */
@@ -21,15 +21,18 @@ internal class Editing(
     val notes = ServedDomain(SyncDomainKey("notes", Note.serializer()), noteRows)
     val tags = ServedDomain(SyncDomainKey("tags", Note.serializer()), tagRows)
     val store = MemoryStore([noteRows, tagRows])
+    var time = Instant.fromEpochMilliseconds(NOW)
     val live = LiveUpdates(Json, mostWaiting)
     val edits =
         SyncEdits(
             store,
             object : Clock {
-                override fun now() = Instant.fromEpochMilliseconds(NOW)
+                override fun now() = time
             },
             live,
         )
+
+    val answers = SyncAnswers([notes, tags], store, Json)
 
     /** Gives note "n" this [text], whether it is there or not. */
     suspend fun write(
