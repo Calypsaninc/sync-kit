@@ -50,7 +50,7 @@ val anchors =
         "com.calypsan.synckit.server.sample.SqlDelightServerStoreTest",
         "com.calypsan.synckit.server.sample.EndToEndTest",
     )
-failBelowDiscoveredTestCount("jvmTest", floor = 35, anchorSpecs = anchors)
+failBelowDiscoveredTestCount("jvmTest", floor = 37, anchorSpecs = anchors)
 if (HostManager.hostIsLinux) {
-    failBelowDiscoveredTestCount("linuxX64Test", floor = 35, anchorSpecs = anchors)
+    failBelowDiscoveredTestCount("linuxX64Test", floor = 37, anchorSpecs = anchors)
 }

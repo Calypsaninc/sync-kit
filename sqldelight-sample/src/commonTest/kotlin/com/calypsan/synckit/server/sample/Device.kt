@@ -74,6 +74,13 @@ internal class Connection(
     /** Whether what is sent arrives but the answer doesn't. */
     var losesAnswers = false
 
+    /** What happens to an edit on its way to the server, and to the answer on its way back. */
+    var onTheWayThere: suspend () -> Unit = {}
+    var onTheWayBack: suspend () -> Unit = {}
+
+    /** The ids of the edits that were sent, as often as they were. */
+    val sent = MutableStateFlow(emptyList<String>())
+
     override suspend fun changes(cursors: Map<String, Long>): SyncResult<Changes> =
         call(Changes.serializer()) { SyncResult.Success(server.answers.changes(person, cursors)) }
 
@@ -106,29 +113,35 @@ internal class Connection(
 
     override suspend fun send(edit: QueuedEdit): SyncResult<Unit> =
         call(Unit.serializer()) {
-            val id = edit.item.id
-            when (edit.kind) {
-                EditKind.DELETE -> {
-                    server.edits.delete(person, edit.id, server.notes, id)
-                }
+            sent.update { it + edit.id }
+            onTheWayThere()
+            take(edit).also { onTheWayBack() }
+        }
 
-                EditKind.CREATE -> {
-                    server.edits.change(person, edit.id, server.notes, id) { current ->
-                        SyncResult.Success(current ?: NoteRow(id, textOf(edit)))
-                    }
-                }
+    private suspend fun take(edit: QueuedEdit): SyncResult<Unit> {
+        val id = edit.item.id
+        return when (edit.kind) {
+            EditKind.DELETE -> {
+                server.edits.delete(person, edit.id, server.notes, id)
+            }
 
-                EditKind.UPDATE, EditKind.UPSERT -> {
-                    server.edits.change(person, edit.id, server.notes, id) { current ->
-                        if (current == null) {
-                            SyncResult.Failure(SyncError.NotFound("notes", id))
-                        } else {
-                            SyncResult.Success(current.copy(text = textOf(edit)))
-                        }
+            EditKind.CREATE -> {
+                server.edits.change(person, edit.id, server.notes, id) { current ->
+                    SyncResult.Success(current ?: NoteRow(id, textOf(edit)))
+                }
+            }
+
+            EditKind.UPDATE, EditKind.UPSERT -> {
+                server.edits.change(person, edit.id, server.notes, id) { current ->
+                    if (current == null) {
+                        SyncResult.Failure(SyncError.NotFound("notes", id))
+                    } else {
+                        SyncResult.Success(current.copy(text = textOf(edit)))
                     }
                 }
             }
         }
+    }
 
     private fun textOf(edit: QueuedEdit): String = Json.decodeFromString(edit.payload)
 
@@ -137,8 +150,9 @@ internal class Connection(
         ask: suspend () -> SyncResult<T>,
     ): SyncResult<T> {
         if (!online.value) return SyncResult.Failure(Offline)
+        val before = cuts.value
         val answer = ask()
-        if (losesAnswers || !online.value) return SyncResult.Failure(NoAnswer)
+        if (losesAnswers || cuts.value != before) return SyncResult.Failure(NoAnswer)
         return when (answer) {
             is SyncResult.Success -> SyncResult.Success(passOn(serializer, answer.value))
             is SyncResult.Failure -> SyncResult.Failure(passOnFailure(answer.failure))
@@ -158,11 +172,11 @@ private class NoteMirror : MirrorTable<NoteRow> {
     val rows = MutableStateFlow(emptyMap<String, NoteRow>())
 
     override suspend fun save(row: NoteRow) {
-        rows.value += row.id to row
+        rows.update { it + (row.id to row) }
     }
 
     override suspend fun remove(id: String) {
-        rows.value -= id
+        rows.update { it - id }
     }
 
     override suspend fun revisionOf(id: String): Long? = rows.value[id]?.revision
@@ -174,13 +188,15 @@ private class NoteMirror : MirrorTable<NoteRow> {
 internal class Device private constructor(
     server: SampleServer,
     private val person: String,
+    private val table: NoteMirror = NoteMirror(),
+    private val queue: InMemoryOutboxStore = InMemoryOutboxStore(),
+    private val progress: InMemoryProgressStore = InMemoryProgressStore(),
 ) {
     val connection = Connection(server, person)
-    private val table = NoteMirror()
     private val channel = OutboxChannel("notes", String.serializer(), EditKind.entries.toSet(), isSafeToRepeat = true)
     val outbox =
         Outbox(
-            store = InMemoryOutboxStore(),
+            store = queue,
             channels = [channel],
             sender = connection,
             json = Json,
@@ -192,7 +208,7 @@ internal class Device private constructor(
             client =
                 SyncClient(
                     connection,
-                    InMemoryProgressStore(),
+                    progress,
                     outbox,
                     Json,
                     appVersion = "1.0",
@@ -208,11 +224,14 @@ internal class Device private constructor(
     /** What the person sees: each note's text by id. */
     fun shown(): Map<String, String> = table.rows.value.mapValues { it.value.text }
 
+    /** Returns the id of the edit, and so does [rewrite]. */
+    @IgnorableReturnValue
     suspend fun add(
         id: String,
         text: String,
     ) = edit(id, text, EditKind.CREATE)
 
+    @IgnorableReturnValue
     suspend fun rewrite(
         id: String,
         text: String,
@@ -222,16 +241,18 @@ internal class Device private constructor(
         id: String,
         text: String,
         kind: EditKind,
-    ) {
-        val _ =
-            outbox.edit(person = person, channel = channel, itemId = id, edit = text, kind = kind) {
-                table.save(NoteRow(id, text, revision = table.revisionOf(id) ?: 0))
-            }
-    }
+    ): String =
+        outbox.edit(person = person, channel = channel, itemId = id, edit = text, kind = kind) {
+            table.save(NoteRow(id, text, revision = table.revisionOf(id) ?: 0))
+        }
 
     suspend fun delete(id: String) {
         val _ = outbox.delete(person = person, channel = channel, itemId = id, edit = "") { table.remove(id) }
     }
+
+    /** The app on this device after it was closed and opened again: only what it had saved is still there. */
+    suspend fun reopened(): Device =
+        Device(connection.server, person, table, queue, progress).apply { outbox.signedInAs(person) }
 
     fun goOffline() {
         connection.cut()

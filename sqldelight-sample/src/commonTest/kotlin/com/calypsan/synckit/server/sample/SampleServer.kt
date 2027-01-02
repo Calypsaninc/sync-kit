@@ -65,7 +65,10 @@ internal class SampleServer private constructor(
     /** Another server, begun with a copy of everything this one has now. */
     suspend fun copy(): SampleServer {
         val copy = newFile()
-        val _ = driver.execute(identifier = null, sql = "VACUUM INTO '${pathOf(copy)}'", parameters = 0).value
+        val _ =
+            driver
+                .execute(identifier = null, sql = "VACUUM INTO ?", parameters = 1) { bindString(0, pathOf(copy)) }
+                .value
         return open(copy)
     }
 

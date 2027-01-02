@@ -4,7 +4,10 @@ import com.calypsan.synckit.contract.SyncResult
 import com.calypsan.synckit.outbox.EditKind
 import io.kotest.core.spec.style.FunSpec
 import io.kotest.matchers.shouldBe
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.cancelChildren
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
@@ -105,7 +108,7 @@ class EndToEndTest :
                 phone.add("n", "first")
                 eventually(tablet::shown) { tablet.shown() == mapOf("n" to "first") }
                 phone.connection.losesAnswers = true
-                phone.rewrite("n", "from the phone")
+                val edit = phone.rewrite("n", "from the phone")
                 eventually(server::shown) { server.shown() == mapOf("n" to "from the phone") }
                 eventually(tablet::shown) { tablet.shown() == mapOf("n" to "from the phone") }
                 tablet.rewrite("n", "newer, from the tablet")
@@ -113,6 +116,48 @@ class EndToEndTest :
                 phone.comeBack()
                 eventually(phone::shown) { !phone.hasUnsent() && phone.shown() == mapOf("n" to "newer, from the tablet") }
                 server.shown() shouldBe mapOf("n" to "newer, from the tablet")
+                (
+                    phone.connection.sent.value
+                        .count { it == edit } > 1
+                ) shouldBe true
+                phone.outbox.givenUp().first() shouldBe []
+            }
+        }
+
+        for (isSaved in [false, true]) {
+            val moment = if (isSaved) "just after" else "just before"
+            test("an edit counts once if the app is closed $moment the server saves it") {
+                withServer { server ->
+                    val phone = Device.signedIn(server)
+                    val running = launch { phone.run() }
+                    phone.add("n", "A")
+                    eventually(server::shown) { server.shown() == mapOf("n" to "A") && !phone.hasUnsent() }
+                    val arrived = CompletableDeferred<Unit>()
+                    val stuck: suspend () -> Unit = {
+                        val _ = arrived.complete(Unit)
+                        awaitCancellation()
+                    }
+                    if (isSaved) phone.connection.onTheWayBack = stuck else phone.connection.onTheWayThere = stuck
+                    val edit = phone.rewrite("n", "B")
+                    arrived.await()
+                    running.cancelAndJoin()
+                    server.shown() shouldBe mapOf("n" to if (isSaved) "B" else "A")
+
+                    val _ =
+                        server.edits.change("ann", "another device's", server.notes, "n") {
+                            SyncResult.Success(NoteRow("n", "C"))
+                        }
+                    val last = mapOf("n" to if (isSaved) "C" else "B")
+                    val again = phone.reopened()
+                    launch { again.run() }
+                    eventually(again::shown) { !again.hasUnsent() && again.shown() == last }
+                    again.connection.sent.value shouldBe [edit]
+                    server.shown() shouldBe last
+                    server.store
+                        .read { server.notes.table.read("ann", ["n"]) }
+                        .single()
+                        .revision shouldBe 3
+                }
             }
         }
 
@@ -151,6 +196,7 @@ class EndToEndTest :
                 eventually(server::shown) { server.shown().size == 1 }
                 server.ahead = 91.days
                 server.edits.forgetDeleted([server.notes])
+                server.store.read { server.notes.table.read("ann", ["gone"]) } shouldBe []
                 tablet.comeBack()
                 eventually(tablet::shown) { tablet.shown() == mapOf("here" to "B") }
             }
