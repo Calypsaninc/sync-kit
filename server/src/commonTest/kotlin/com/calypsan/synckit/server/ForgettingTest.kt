@@ -7,8 +7,10 @@ import com.calypsan.synckit.contract.SyncResult
 import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.core.spec.style.FunSpec
 import io.kotest.matchers.shouldBe
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.take
@@ -150,6 +152,24 @@ class ForgettingTest :
                 everybodyIsAskedToLook(server) {
                     server.store.onSaved = { error("no answer") }
                     shouldThrow<IllegalStateException> { server.edits.startNewHistory("second") }
+                }
+                server.changes().history shouldBe "second"
+            }
+
+            test("when a new one may have begun although it was stopped, everybody is asked to look too") {
+                val server = Editing()
+                everybodyIsAskedToLook(server) {
+                    coroutineScope {
+                        val saved = CompletableDeferred<Unit>()
+                        server.store.onSaved = {
+                            val _ = saved.complete(Unit)
+                            awaitCancellation()
+                        }
+                        val stopped = async { server.edits.startNewHistory("second") }
+                        saved.await()
+                        stopped.cancel()
+                        shouldThrow<CancellationException> { stopped.await() }
+                    }
                 }
                 server.changes().history shouldBe "second"
             }
