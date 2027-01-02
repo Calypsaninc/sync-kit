@@ -21,8 +21,13 @@ kotlin {
 }
 
 // Collapse guards: see the contract module's build script.
-val anchors = listOf("com.calypsan.synckit.server.SyncAnswersTest", "com.calypsan.synckit.server.SyncEditsTest")
-failBelowDiscoveredTestCount("jvmTest", floor = 37, anchorSpecs = anchors)
+val anchors =
+    listOf(
+        "com.calypsan.synckit.server.SyncAnswersTest",
+        "com.calypsan.synckit.server.SyncEditsTest",
+        "com.calypsan.synckit.server.LiveUpdatesTest",
+    )
+failBelowDiscoveredTestCount("jvmTest", floor = 45, anchorSpecs = anchors)
 if (HostManager.hostIsLinux) {
-    failBelowDiscoveredTestCount("linuxX64Test", floor = 37, anchorSpecs = anchors)
+    failBelowDiscoveredTestCount("linuxX64Test", floor = 45, anchorSpecs = anchors)
 }

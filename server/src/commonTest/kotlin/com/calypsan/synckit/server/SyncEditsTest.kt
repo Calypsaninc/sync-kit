@@ -1,6 +1,5 @@
 package com.calypsan.synckit.server
 
-import com.calypsan.synckit.contract.SyncDomainKey
 import com.calypsan.synckit.contract.SyncError
 import com.calypsan.synckit.contract.SyncResult
 import io.kotest.assertions.throwables.shouldThrow
@@ -12,53 +11,9 @@ import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
-import kotlin.time.Clock
-import kotlin.time.Instant
 
 private val ACCEPTED = SyncResult.Success(Unit)
 private val TOO_LATE = SyncResult.Failure(SyncError.Deleted("notes", "n"))
-private val NOT_THERE = SyncResult.Failure(SyncError.NotFound("notes", "n"))
-
-private const val NOW = 1_000L
-
-/** A server that starts with nothing. */
-private class Editing {
-    val noteRows = MemoryTable()
-    private val tagRows = MemoryTable()
-    val notes = ServedDomain(SyncDomainKey("notes", Note.serializer()), noteRows)
-    val tags = ServedDomain(SyncDomainKey("tags", Note.serializer()), tagRows)
-    val store = MemoryStore([noteRows, tagRows])
-    val edits =
-        SyncEdits(
-            store,
-            object : Clock {
-                override fun now() = Instant.fromEpochMilliseconds(NOW)
-            },
-        )
-
-    /** Gives note "n" this [text], whether it is there or not. */
-    suspend fun write(
-        editId: String,
-        text: String,
-        owner: String = "ann",
-    ) = edits.change(owner, editId, notes, "n") { SyncResult.Success(Note("n", text = text)) }
-
-    /** Gives note "n" this [text] if it is there. */
-    suspend fun rewrite(
-        editId: String,
-        text: String,
-        owner: String = "ann",
-    ) = edits.change(owner, editId, notes, "n") { current ->
-        if (current == null) NOT_THERE else SyncResult.Success(current.copy(text = text))
-    }
-
-    suspend fun delete(
-        editId: String,
-        owner: String = "ann",
-    ) = edits.delete(owner, editId, notes, "n")
-
-    fun note(owner: String = "ann"): Note? = noteRows.rows[owner to "n"]
-}
 
 class SyncEditsTest :
     FunSpec({
