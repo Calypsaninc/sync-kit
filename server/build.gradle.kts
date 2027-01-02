@@ -17,6 +17,9 @@ kotlin {
             api(projects.contract)
             implementation(libs.kotlinx.coroutines.core)
         }
+        commonTest.dependencies {
+            implementation(projects.serverTesting)
+        }
     }
 }
 
@@ -27,8 +30,9 @@ val anchors =
         "com.calypsan.synckit.server.SyncEditsTest",
         "com.calypsan.synckit.server.LiveUpdatesTest",
         "com.calypsan.synckit.server.ForgettingTest",
+        "com.calypsan.synckit.server.MemoryStoreTest",
     )
-failBelowDiscoveredTestCount("jvmTest", floor = 58, anchorSpecs = anchors)
+failBelowDiscoveredTestCount("jvmTest", floor = 73, anchorSpecs = anchors)
 if (HostManager.hostIsLinux) {
-    failBelowDiscoveredTestCount("linuxX64Test", floor = 58, anchorSpecs = anchors)
+    failBelowDiscoveredTestCount("linuxX64Test", floor = 73, anchorSpecs = anchors)
 }
