@@ -247,6 +247,38 @@ class LiveChangesTest :
                 }
             }
 
+            test("it is made at once when the app asks for a look, though none has failed") {
+                val phone = phone()
+                phone.server.isLive = true
+                phone.syncing { loop ->
+                    // Each was short, so the waits have become long.
+                    for (wait in [5.seconds, 10.seconds, 20.seconds]) {
+                        phone.server.hangsUp()
+                        delay(wait + aMoment)
+                    }
+                    phone.server.hangsUp()
+                    delay(1.seconds)
+                    phone.server.connections shouldBe 4
+                    val _ = loop.syncNow()
+                    delay(aMoment)
+                    phone.server.connections shouldBe 5
+                }
+            }
+
+            test("it is made at once when the app asked for a look just before the end was noticed") {
+                val phone = phone()
+                phone.server.isLive = true
+                phone.syncing { loop ->
+                    val _ = loop.syncNow()
+                    phone.server.hangsUp()
+                    delay(aMoment)
+                    phone.server.connections shouldBe 2
+                    phone.server.hangsUp()
+                    delay(aMoment)
+                    phone.server.connections shouldBe 2
+                }
+            }
+
             test("one that goes again and again isn't made over and over") {
                 val phone = livePhone()
                 phone.syncing {

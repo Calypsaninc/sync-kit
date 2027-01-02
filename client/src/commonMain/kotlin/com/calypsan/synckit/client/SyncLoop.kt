@@ -11,6 +11,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.dropWhile
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.flow.updateAndGet
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -50,6 +51,9 @@ class SyncLoop(
 
     private val lastPass = MutableStateFlow<Pass?>(null)
 
+    /** How often the app itself has asked for a pass: it may know that a connection is back. */
+    private val calls = MutableStateFlow(0L)
+
     /** A pass that asked what changed, begun when there had been [request] requests. */
     private data class Pass(
         /** Tells two passes with the same outcome apart. */
@@ -88,7 +92,7 @@ class SyncLoop(
                     }
                 }
                 val first = ask()
-                launch { live.listen(untilBack = ::awaitRecovery) }
+                launch { live.listen(calls, untilBack = ::awaitRecovery) }
                 launch { keepSending(first) }
                 keepUp(person)
             }
@@ -101,6 +105,7 @@ class SyncLoop(
      * It waits for as long as nothing [run]s.
      */
     suspend fun syncNow(): SyncResult<Unit> {
+        calls.update { it + 1 }
         val mine = ask()
         return lastPass.filterNotNull().first { it.request >= mine }.result
     }
