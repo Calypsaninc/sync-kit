@@ -72,6 +72,9 @@ class EndToEndTest :
                 val _ = beas.syncNow()
                 anns.shown() shouldBe mapOf("n" to "Ann's")
                 beas.shown() shouldBe mapOf("n" to "Bea's")
+                // A new device has nothing of its own, so it shows just what the server gives this person.
+                start(server, "ann").shown() shouldBe mapOf("n" to "Ann's")
+                start(server, "bea").shown() shouldBe mapOf("n" to "Bea's")
             }
         }
 
@@ -80,7 +83,7 @@ class EndToEndTest :
                 repeat(1_000) { i ->
                     val _ = server.edits.change("ann", "e$i", server.notes, "n$i") { SyncResult.Success(NoteRow("n$i", "$i")) }
                 }
-                start(server).shown() shouldBe server.shown()
+                start(server).shown() shouldBe (0..<1_000).associate { "n$it" to "$it" }
             }
         }
 
