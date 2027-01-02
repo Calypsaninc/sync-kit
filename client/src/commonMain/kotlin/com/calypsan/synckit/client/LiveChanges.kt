@@ -7,7 +7,12 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.filter
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.getAndUpdate
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.time.Duration
@@ -29,17 +34,23 @@ internal class LiveChanges(
 
     /**
      * Listens, and connects again each time the connection goes: after longer and longer waits, or as soon as [untilBack]
-     * returns. Returns if the server has no live connection to offer.
+     * returns or [calls] changes, even if that was while the last connection was still taken to be there. Returns if the
+     * server has no live connection to offer.
      */
-    suspend fun listen(untilBack: suspend () -> Unit) {
+    suspend fun listen(
+        calls: StateFlow<Long>,
+        untilBack: suspend () -> Unit,
+    ) {
         var wait: Duration? = null
         while (true) {
+            val before = calls.value
             val end = stayConnected()
             if (end == End.NOT_OFFERED) return
             // Whatever ended it may keep the server from being reached at all, and a look finds that out.
             if (end != End.NEVER_LISTENED) look()
             wait = waitAfter(if (end == End.AFTER_A_WHILE) null else wait).coerceAtMost(longestWait)
-            val _ = withTimeoutOrNull(wait) { untilBack() }
+            val called = calls.filter { it != before }.map {}
+            val _ = withTimeoutOrNull(wait) { merge(called, flow { emit(untilBack()) }).first() }
         }
     }
 
