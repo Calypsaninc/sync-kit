@@ -72,6 +72,12 @@ class LiveUpdates(
     /** Asks every device of [owner]'s to look for changes by itself. */
     internal fun askToLook(owner: String) = tell(owner, control(SyncControl.DataChanged))
 
+    /** Asks every device there is to look for changes by itself. */
+    internal fun askEverybodyToLook() =
+        listeners.value.values
+            .toSet()
+            .forEach(::askToLook)
+
     private fun control(message: SyncControl) =
         SyncFrame(domain = SyncFrame.CONTROL, json = json.encodeToString(SyncControl.serializer(), message))
 }

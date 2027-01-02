@@ -57,6 +57,14 @@ interface SourceTable<T : SyncPayload> {
     )
 
     /**
+     * Removes the rows, whoever owns them, whose `deletedAt` is below [before], and gives for each owner the highest
+     * revision among those removed.
+     *
+     * Only [SyncEdits] calls it, inside [ServerStore.inTransaction].
+     */
+    suspend fun forgetDeleted(before: Long): Map<String, Long>
+
+    /**
      * [row] with this [revision] and [deletedAt], and otherwise the same. With a [deletedAt] it may come without its
      * content, which no device needs any more.
      */

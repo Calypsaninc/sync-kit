@@ -1,7 +1,9 @@
 package com.calypsan.synckit.server
 
+import kotlin.time.Instant
+
 /**
- * What [SyncEdits] has to remember. It only stores: every rule is in [SyncEdits].
+ * What the server has to remember besides the rows. It only stores: every rule is in [SyncEdits].
  *
  * It has to live in the same database as the app's own tables, so that a change, its number and the edit it came from are
  * saved together or not at all.
@@ -19,9 +21,27 @@ interface ServerStore {
         editId: String,
     ): Boolean
 
-    /** Remembers that this edit of [owner]'s was accepted. Another person's edit with the same id is another edit. */
+    /** Remembers that this edit of [owner]'s was accepted [at] this time. Another person's edit with the same id is another. */
     suspend fun remember(
         owner: String,
         editId: String,
+        at: Instant,
     )
+
+    /** Forgets the edits accepted before this time. */
+    suspend fun forgetEdits(before: Instant)
+
+    /** For each domain the revision last given to [saveForgottenUpTo] for [owner], if there is one. */
+    suspend fun forgottenUpTo(owner: String): Map<String, Long>
+
+    suspend fun saveForgottenUpTo(
+        owner: String,
+        domain: String,
+        revision: Long,
+    )
+
+    /** The name last given to [saveHistory], or null if there is none. */
+    suspend fun history(): String?
+
+    suspend fun saveHistory(name: String)
 }

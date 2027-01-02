@@ -17,6 +17,7 @@ import kotlinx.serialization.json.Json
  */
 class SyncAnswers(
     domains: List<ServedDomain<*>>,
+    private val store: ServerStore,
     private val json: Json,
     /** The most rows or ids in one answer. Devices ask for 100 at a time unless the app says otherwise. */
     private val mostAtOnce: Int = 500,
@@ -41,7 +42,9 @@ class SyncAnswers(
                     if (table.above(owner, since = cursor, limit = 1).isNotEmpty()) add(name)
                 }
             }
-        return Changes(changed)
+        // Asked last: what is forgotten meanwhile is then mentioned either here or above.
+        val forgotten = store.forgottenUpTo(owner).filterKeys { it in cursors }
+        return Changes(changed, store.history(), forgotten)
     }
 
     /** The next rows of [owner]'s in [domain] above [since]: [limit] of them, or as many as the server gives at once. */
