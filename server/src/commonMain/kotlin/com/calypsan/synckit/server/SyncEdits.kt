@@ -1,6 +1,8 @@
 package com.calypsan.synckit.server
 
 import com.calypsan.synckit.contract.SyncError
+import com.calypsan.synckit.contract.SyncEvent
+import com.calypsan.synckit.contract.SyncFrame
 import com.calypsan.synckit.contract.SyncPayload
 import com.calypsan.synckit.contract.SyncResult
 import kotlinx.coroutines.sync.Mutex
@@ -13,7 +15,8 @@ import kotlin.time.Clock
  *
  * - An edit counts once. If it comes again because the answer was lost, it is accepted again and nothing changes.
  * - A refused edit is not remembered. If it comes again, it is judged afresh.
- * - Edits take turns, and each is saved before the next gets its revision. So revisions become visible in order.
+ * - Edits take turns, and each is saved and told to [LiveUpdates] before the next gets its revision. So revisions become
+ *   visible in order, and go out in order.
  * - A person only changes their own rows. Somebody else's row is one that isn't there.
  * - What was deleted stays deleted.
  *
@@ -25,6 +28,7 @@ import kotlin.time.Clock
 class SyncEdits(
     private val store: ServerStore,
     private val clock: Clock,
+    private val live: LiveUpdates,
 ) {
     private val turns = Mutex()
 
@@ -53,18 +57,22 @@ class SyncEdits(
         once(owner, editId) {
             val current = domain.table.find(owner, itemId)
             if (current?.deletedAt != null) {
-                return@once SyncResult.Failure(SyncError.Deleted(domain.key.name, itemId))
+                return@once Taken(SyncResult.Failure(SyncError.Deleted(domain.key.name, itemId)))
             }
             when (val result = edit(current)) {
                 is SyncResult.Failure -> {
-                    result
+                    Taken(result)
                 }
 
                 is SyncResult.Success -> {
                     val row = result.value
                     val isAsItWas = current != null && domain.table.stamped(row, current.revision, null) == current
-                    if (!isAsItWas) domain.table.saveNext(owner = owner, itemId = itemId, row = row, deletedAt = null)
-                    ACCEPTED
+                    if (isAsItWas) {
+                        NOTHING_CHANGED
+                    } else {
+                        val saved = domain.table.saveNext(owner = owner, itemId = itemId, row = row, deletedAt = null)
+                        Taken(ACCEPTED, live.frameOf(domain, eventOf(saved, isNew = current == null, editId = editId)))
+                    }
                 }
             }
         }
@@ -81,28 +89,73 @@ class SyncEdits(
     ): SyncResult<Unit> =
         once(owner, editId) {
             val current = domain.table.find(owner, itemId)
-            if (current != null && current.deletedAt == null) {
-                val now = clock.now().toEpochMilliseconds()
-                domain.table.saveNext(owner = owner, itemId = itemId, row = current, deletedAt = now)
-            }
-            ACCEPTED
+            if (current == null || current.deletedAt != null) return@once NOTHING_CHANGED
+            val now = now()
+            val saved = domain.table.saveNext(owner = owner, itemId = itemId, row = current, deletedAt = now)
+            val event = SyncEvent.Deleted(id = itemId, revision = saved.revision, occurredAt = now, clientOpId = editId)
+            Taken(ACCEPTED, live.frameOf(domain, event))
         }
 
-    /** Waits for its turn, then runs [take] and remembers the edit in one transaction, unless it was accepted before. */
+    /** What became of an edit: the [answer] to it, and what to tell devices if it changed something. */
+    private data class Taken(
+        val answer: SyncResult<Unit>,
+        val news: SyncFrame? = null,
+    )
+
+    /**
+     * Waits for its turn, then runs [take] and remembers the edit in one transaction, unless it was accepted before. The
+     * turn lasts until devices have been told.
+     */
     private suspend fun once(
         owner: String,
         editId: String,
-        take: suspend () -> SyncResult<Unit>,
+        take: suspend () -> Taken,
     ): SyncResult<Unit> =
         turns.withLock {
-            store.inTransaction {
-                if (store.isRemembered(owner, editId)) {
-                    ACCEPTED
-                } else {
-                    take().also { if (it is SyncResult.Success) store.remember(owner, editId) }
-                }
+            var taken: Taken? = null
+            try {
+                taken =
+                    store.inTransaction {
+                        if (store.isRemembered(owner, editId)) {
+                            NOTHING_CHANGED
+                        } else {
+                            take().also { if (it.answer is SyncResult.Success) store.remember(owner, editId) }
+                        }
+                    }
+            } finally {
+                // Broken off at the last moment it may have been saved after all, with nobody left to say what it was.
+                if (taken == null) live.askToLook(owner)
             }
+            taken.news?.let { live.tell(owner, it) }
+            taken.answer
         }
+
+    private fun <T : SyncPayload> eventOf(
+        saved: T,
+        isNew: Boolean,
+        editId: String,
+    ): SyncEvent<T> {
+        val now = now()
+        return if (isNew) {
+            SyncEvent.Created(
+                id = saved.id,
+                revision = saved.revision,
+                occurredAt = now,
+                clientOpId = editId,
+                payload = saved,
+            )
+        } else {
+            SyncEvent.Updated(
+                id = saved.id,
+                revision = saved.revision,
+                occurredAt = now,
+                clientOpId = editId,
+                payload = saved,
+            )
+        }
+    }
+
+    private fun now(): Long = clock.now().toEpochMilliseconds()
 
     private suspend fun <T : SyncPayload> SourceTable<T>.find(
         owner: String,
@@ -114,15 +167,17 @@ class SyncEdits(
         itemId: String,
         row: T,
         deletedAt: Long?,
-    ) {
+    ): T {
         val revision = store.nextRevision()
         val next = stamped(row, revision, deletedAt)
         check(next.id == itemId) { "An edit of $itemId gave the row ${next.id}" }
         check(next.revision == revision && next.deletedAt == deletedAt) { "The table did not stamp the row $itemId" }
         save(owner, next)
+        return next
     }
 
     private companion object {
         val ACCEPTED = SyncResult.Success(Unit)
+        val NOTHING_CHANGED = Taken(ACCEPTED)
     }
 }
