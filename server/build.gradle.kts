@@ -32,7 +32,7 @@ val anchors =
         "com.calypsan.synckit.server.ForgettingTest",
         "com.calypsan.synckit.server.MemoryStoreTest",
     )
-failBelowDiscoveredTestCount("jvmTest", floor = 73, anchorSpecs = anchors)
+failBelowDiscoveredTestCount("jvmTest", floor = 74, anchorSpecs = anchors)
 if (HostManager.hostIsLinux) {
-    failBelowDiscoveredTestCount("linuxX64Test", floor = 73, anchorSpecs = anchors)
+    failBelowDiscoveredTestCount("linuxX64Test", floor = 74, anchorSpecs = anchors)
 }

@@ -39,7 +39,10 @@ private const val SAVE_FORGOTTEN = "INSERT OR REPLACE INTO sync_forgotten (owner
  * A [ServerStore] in the app's own SQLDelight database. It keeps three small tables there, whose names begin with
  * `sync_`, and creates them itself if they are missing: the app's schema and migrations need not mention them.
  *
- * Transactions of the app's own database, made with the same [SqlDriver], take part in those of this store.
+ * Transactions of the app's own database, made with the same [SqlDriver], take part in those of this store. If one fails
+ * inside a [write], the whole write fails, even if the app catches what was thrown.
+ *
+ * On native targets everything here takes turns, reads too: SQLDelight's driver has one connection for transactions.
  */
 class SqlDelightServerStore private constructor(
     private val driver: SqlDriver,
@@ -51,12 +54,18 @@ class SqlDelightServerStore private constructor(
 
     override suspend fun <R> write(block: () -> R): R =
         withContext(io) {
-            transacter.transactionWithResult {
-                // A transaction that reads first can't always begin to write when somebody else has written meanwhile.
-                // One that begins by writing waits for them instead.
-                execute(TOUCH)
-                block()
-            }
+            var isRolledBack = false
+            val result =
+                transacter.transactionWithResult {
+                    afterRollback { isRolledBack = true }
+                    // A transaction that reads first can't always begin to write when somebody else has written meanwhile.
+                    // One that begins by writing waits for them instead.
+                    execute(TOUCH)
+                    block()
+                }
+            // SQLDelight doesn't throw for this, and it would pass for saved.
+            check(!isRolledBack) { "A transaction inside this one failed or was rolled back, and took all of it along" }
+            result
         }
 
     override fun nextRevision(): Long {

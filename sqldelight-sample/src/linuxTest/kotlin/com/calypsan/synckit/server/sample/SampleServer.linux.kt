@@ -12,7 +12,7 @@ private const val DIRECTORY = "/tmp"
 
 internal actual val io: CoroutineDispatcher = Dispatchers.IO
 
-internal actual fun createDatabase(name: String): SqlDriver =
+internal actual fun openDatabase(name: String): SqlDriver =
     NativeSqliteDriver(
         schema = SampleDatabase.Schema,
         name = name,

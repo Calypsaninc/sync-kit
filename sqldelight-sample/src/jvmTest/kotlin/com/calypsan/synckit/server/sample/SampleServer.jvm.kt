@@ -11,12 +11,11 @@ private val directory = File(System.getProperty("java.io.tmpdir"))
 
 internal actual val io: CoroutineDispatcher = Dispatchers.IO
 
-internal actual fun createDatabase(name: String): SqlDriver {
+internal actual fun openDatabase(name: String): SqlDriver {
     val settings = Properties()
     val _ = settings.setProperty("journal_mode", "WAL")
     val _ = settings.setProperty("busy_timeout", "5000")
-    return JdbcSqliteDriver("jdbc:sqlite:${directory.resolve(name)}", settings)
-        .also { SampleDatabase.Schema.create(it).value }
+    return JdbcSqliteDriver("jdbc:sqlite:${directory.resolve(name)}", settings, SampleDatabase.Schema)
 }
 
 internal actual fun deleteDatabase(name: String) {

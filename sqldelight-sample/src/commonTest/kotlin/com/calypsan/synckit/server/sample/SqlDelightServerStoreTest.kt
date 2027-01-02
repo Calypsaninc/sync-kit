@@ -1,7 +1,6 @@
 package com.calypsan.synckit.server.sample
 
 import com.calypsan.synckit.contract.SyncResult
-import com.calypsan.synckit.server.sqldelight.SqlDelightServerStore
 import com.calypsan.synckit.server.testing.TableToTest
 import com.calypsan.synckit.server.testing.serverStoreTests
 import com.calypsan.synckit.server.testing.sourceTableTests
@@ -34,18 +33,24 @@ class SqlDelightServerStoreTest :
 
         sourceTableTests {
             val server = open()
-            TableToTest(server.store, server.notes.table) { id -> NoteRow(id, "some text") }
+            TableToTest(
+                store = server.store,
+                table = server.notes.table,
+                newRow = { id -> NoteRow(id, "some text") },
+                changedRow = { id -> NoteRow(id, "another text") },
+            )
         }
 
-        test("what was saved is there when the store is opened again") {
+        test("what was saved is there after the server was stopped and started again") {
             val server = open()
             server.store.write {
                 val _ = server.store.nextRevision()
                 server.store.saveHistory("first")
             }
-            val again = SqlDelightServerStore.open(server.driver, io)
-            again.read { again.history() } shouldBe "first"
-            again.write { again.nextRevision() } shouldBe 2
+            val again = server.restarted()
+            opened[opened.lastIndex] = again
+            again.store.read { again.store.history() } shouldBe "first"
+            again.store.write { again.store.nextRevision() } shouldBe 2
         }
 
         test("the app's own transaction takes part in the store's") {
@@ -57,6 +62,29 @@ class SqlDelightServerStoreTest :
                 }
             }
             server.store.read { server.notes.table.read("ann", ["a"]) } shouldBe []
+        }
+
+        test("an edit is not accepted if a transaction of the app's own failed inside it, even if the app went on") {
+            val server = open()
+            shouldThrow<IllegalStateException> {
+                server.edits.change("ann", "e1", server.notes, "n") {
+                    val _ = runCatching { server.database.transaction { error("the app's own trouble") } }
+                    SyncResult.Success(NoteRow("n", "A"))
+                }
+            }
+            server.store.read { server.store.isRemembered("ann", "e1") } shouldBe false
+            server.store.read { server.notes.table.read("ann", ["n"]) } shouldBe []
+        }
+
+        test("an edit is not accepted if the app rolled back inside it") {
+            val server = open()
+            shouldThrow<IllegalStateException> {
+                server.edits.change("ann", "e1", server.notes, "n") {
+                    server.database.transaction { rollback() }
+                    SyncResult.Success(NoteRow("n", "A"))
+                }
+            }
+            server.store.read { server.store.isRemembered("ann", "e1") } shouldBe false
         }
 
         test("many edits at once, from several threads, are numbered without a gap and go out in order") {
@@ -100,11 +128,13 @@ class SqlDelightServerStoreTest :
                     }
                 }
             }
-            server.store.read {
-                server.notes.table
-                    .revisions("ann", Long.MAX_VALUE)
-                    .size
-            } shouldBe MANY
+            for (owner in ["ann", "bea"]) {
+                server.store.read {
+                    server.notes.table
+                        .above(owner, since = 0, limit = Int.MAX_VALUE)
+                        .size
+                } shouldBe MANY
+            }
         }
 
         test("the tables keep their form") {

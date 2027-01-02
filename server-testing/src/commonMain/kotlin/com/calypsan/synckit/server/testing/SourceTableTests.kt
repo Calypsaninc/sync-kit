@@ -7,6 +7,7 @@ import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.core.spec.style.FunSpec
 import io.kotest.matchers.collections.shouldContainExactlyInAnyOrder
 import io.kotest.matchers.shouldBe
+import io.kotest.matchers.shouldNotBe
 
 private const val ANN = "ann"
 private const val BEA = "bea"
@@ -17,6 +18,8 @@ class TableToTest<T : SyncPayload>(
     val table: SourceTable<T>,
     /** Makes a row with this id, and with everything in it that is the app's own. */
     val newRow: (id: String) -> T,
+    /** Makes a row with this id in which everything that is the app's own differs from [newRow]. */
+    val changedRow: (id: String) -> T,
 ) {
     /** Saves a row under this [revision], for Ann if nobody else is named. */
     internal suspend fun save(
@@ -42,7 +45,16 @@ class TableToTest<T : SyncPayload>(
  *
  * ```
  * class NoteTableTest :
- *     FunSpec({ sourceTableTests { TableToTest(store, NoteTable(queries)) { id -> NoteRow(id, "some text") } } })
+ *     FunSpec({
+ *         sourceTableTests {
+ *             TableToTest(
+ *                 store = store,
+ *                 table = NoteTable(queries),
+ *                 newRow = { id -> NoteRow(id, "some text") },
+ *                 changedRow = { id -> NoteRow(id, "another text") },
+ *             )
+ *         }
+ *     })
  * ```
  */
 fun <T : SyncPayload> FunSpec.sourceTableTests(open: suspend () -> TableToTest<T>) {
@@ -99,6 +111,15 @@ private fun <T : SyncPayload> FunSpec.savingTests(open: suspend () -> TableToTes
         on.read(ANN, "a") shouldBe [deleted]
         val last = on.save("a", Long.MAX_VALUE)
         on.read(ANN, "a") shouldBe [last]
+    }
+
+    test("a changed row replaces the one that is there, with everything in it") {
+        val on = open()
+        val first = on.save("a", 1)
+        val changed = on.table.stamped(on.changedRow("a"), revision = 2, deletedAt = null)
+        changed shouldNotBe on.table.stamped(first, revision = 2, deletedAt = null)
+        on.store.write { on.table.save(ANN, changed) }
+        on.read(ANN, "a") shouldBe [changed]
     }
 
     test("two people can each have a row with the same id") {

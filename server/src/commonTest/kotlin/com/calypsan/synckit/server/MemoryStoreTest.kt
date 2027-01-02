@@ -12,6 +12,11 @@ class MemoryStoreTest :
 
         sourceTableTests {
             val table = MemoryTable()
-            TableToTest(MemoryStore([table]), table) { id -> Note(id, text = "some text") }
+            TableToTest(
+                store = MemoryStore([table]),
+                table = table,
+                newRow = { id -> Note(id, text = "some text") },
+                changedRow = { id -> Note(id, text = "another text") },
+            )
         }
     })

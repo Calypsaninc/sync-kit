@@ -44,7 +44,7 @@ sqldelight {
 
 // Collapse guards: see the contract module's build script.
 val anchor = "com.calypsan.synckit.server.sample.SqlDelightServerStoreTest"
-failBelowDiscoveredTestCount("jvmTest", floor = 20, anchorSpecs = listOf(anchor))
+failBelowDiscoveredTestCount("jvmTest", floor = 23, anchorSpecs = listOf(anchor))
 if (HostManager.hostIsLinux) {
-    failBelowDiscoveredTestCount("linuxX64Test", floor = 20, anchorSpecs = listOf(anchor))
+    failBelowDiscoveredTestCount("linuxX64Test", floor = 23, anchorSpecs = listOf(anchor))
 }

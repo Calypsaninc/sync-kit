@@ -62,21 +62,28 @@ fun FunSpec.serverStoreTests(newStore: suspend () -> ServerStore) {
         }
     }
 
-    test("a write that fails leaves nothing behind, and the next one works") {
+    test("a write that fails leaves everything as it was, and the next one works") {
         val store = newStore()
+        store.write {
+            val _ = store.nextRevision()
+            store.remember(ANN, "before", at = 1)
+            store.saveForgottenUpTo(ANN, NOTES, 1)
+            store.saveHistory("first")
+        }
         val trouble = IllegalStateException("in the middle")
         shouldThrow<IllegalStateException> {
             store.write {
                 val _ = store.nextRevision()
-                store.remember(ANN, "e1", at = 1)
-                store.saveForgottenUpTo(ANN, NOTES, 1)
-                store.saveHistory("first")
+                store.forgetEdits(before = 2)
+                store.remember(ANN, "during", at = 2)
+                store.saveForgottenUpTo(ANN, NOTES, 2)
+                store.saveHistory("second")
                 throw trouble
             }
         } shouldBe trouble
-        store.read { store.isRemembered(ANN, "e1") } shouldBe false
-        store.read { store.forgottenUpTo(ANN) } shouldBe emptyMap()
-        store.read { store.history() } shouldBe null
-        store.write { store.nextRevision() } shouldBe 1
+        store.read { ["before", "during"].map { store.isRemembered(ANN, it) } } shouldBe [true, false]
+        store.read { store.forgottenUpTo(ANN) } shouldBe mapOf(NOTES to 1L)
+        store.read { store.history() } shouldBe "first"
+        store.write { store.nextRevision() } shouldBe 2
     }
 }

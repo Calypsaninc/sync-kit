@@ -16,8 +16,8 @@ import kotlin.time.Clock
 /** Where the tests may block. */
 internal expect val io: CoroutineDispatcher
 
-/** A new database in a file called [name]. */
-internal expect fun createDatabase(name: String): SqlDriver
+/** The database in the file called [name], which is made if it isn't there. */
+internal expect fun openDatabase(name: String): SqlDriver
 
 /** Removes the file called [name], and what SQLite keeps beside it. */
 internal expect fun deleteDatabase(name: String)
@@ -31,6 +31,7 @@ internal class SampleServer private constructor(
     val database = SampleDatabase(driver)
     val notes = ServedDomain(SyncDomainKey("notes", NoteRow.serializer()), NoteTable(database.noteQueries))
     val live = LiveUpdates(Json)
+
     val edits = SyncEdits(store, Clock.System, live)
     val answers = SyncAnswers([notes], store, Json)
 
@@ -51,11 +52,18 @@ internal class SampleServer private constructor(
         deleteDatabase(file)
     }
 
+    /** This server after it was stopped and started again, on the same file. */
+    suspend fun restarted(): SampleServer {
+        driver.close()
+        return open(file)
+    }
+
     companion object {
-        suspend fun open(): SampleServer {
-            val file = "sync-kit-${Random.nextLong().toULong()}.db"
-            val driver = createDatabase(file)
+        suspend fun open(file: String = newFile()): SampleServer {
+            val driver = openDatabase(file)
             return SampleServer(file, driver, SqlDelightServerStore.open(driver, io))
         }
+
+        private fun newFile() = "sync-kit-${Random.nextLong().toULong()}.db"
     }
 }
