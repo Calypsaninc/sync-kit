@@ -115,23 +115,12 @@ class ForgettingTest :
 
         test("forgetting waits for its turn") {
             val server = Editing()
-            val begun = CompletableDeferred<Unit>()
-            val mayGoOn = CompletableDeferred<Unit>()
             coroutineScope {
-                launch {
-                    val _ =
-                        server.edits.change("ann", "e1", server.notes, "n") {
-                            val _ = begun.complete(Unit)
-                            mayGoOn.await()
-                            SyncResult.Success(Note("n"))
-                        }
-                }
-                begun.await()
+                launch { val _ = server.write("e1", "A") }
                 launch { server.forget() }
                 launch { server.edits.startNewHistory("second") }
-                val _ = mayGoOn.complete(Unit)
             }
-            server.note() shouldBe Note("n", 1)
+            server.note() shouldBe Note("n", 1, "A")
         }
 
         context("the history") {

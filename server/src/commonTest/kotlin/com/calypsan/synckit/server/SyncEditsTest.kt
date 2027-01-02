@@ -192,23 +192,12 @@ class SyncEditsTest :
         }
 
         context("edits at the same time") {
-            test("take turns: the second begins when the first is saved") {
+            test("take turns, in the order they came") {
                 val server = Editing()
-                val begun = CompletableDeferred<Unit>()
-                val mayGoOn = CompletableDeferred<Unit>()
                 coroutineScope {
-                    launch {
-                        val _ =
-                            server.edits.change("ann", "e1", server.notes, "n") {
-                                val _ = begun.complete(Unit)
-                                mayGoOn.await()
-                                SyncResult.Success(Note("n", text = "A"))
-                            }
-                    }
-                    begun.await()
+                    launch { val _ = server.write("e1", "A") }
                     launch { val _ = server.write("e2", "hers", owner = "bea") }
                     launch { val _ = server.delete("e3") }
-                    val _ = mayGoOn.complete(Unit)
                 }
                 server.note("bea") shouldBe Note("n", 2, "hers")
                 server.note() shouldBe Note("n", 3, deletedAt = NOW)
@@ -221,23 +210,22 @@ class SyncEditsTest :
                 server.store.revision shouldBe 1
             }
 
-            test("don't wait for one that was cancelled, which leaves nothing behind") {
+            test("don't wait for one whose device has gone, and it counts once when it comes again") {
                 val server = Editing()
-                val begun = CompletableDeferred<Unit>()
+                val saved = CompletableDeferred<Unit>()
+                server.store.onSaved = {
+                    val _ = saved.complete(Unit)
+                    awaitCancellation()
+                }
                 coroutineScope {
-                    val stopped =
-                        launch {
-                            val _ =
-                                server.edits.change("ann", "e1", server.notes, "n") {
-                                    val _ = begun.complete(Unit)
-                                    awaitCancellation()
-                                }
-                        }
-                    begun.await()
+                    val stopped = launch { val _ = server.write("e1", "A") }
+                    saved.await()
                     stopped.cancelAndJoin()
                 }
+                server.store.onSaved = {}
+                server.write("e2", "B") shouldBe ACCEPTED
                 server.write("e1", "A") shouldBe ACCEPTED
-                server.note() shouldBe Note("n", 1, "A")
+                server.note() shouldBe Note("n", 2, "B")
             }
         }
     })

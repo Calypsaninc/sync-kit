@@ -46,15 +46,14 @@ class SyncEdits(
      * The revision and `deletedAt` of the row it gives don't matter. A row that is as it was gets no new revision. A
      * deleted one is refused with [SyncError.Deleted], without asking [edit].
      *
-     * [edit] runs inside the transaction. It may read, but must not save anything or use this class: that would wait for
-     * its own turn, forever.
+     * [edit] runs inside the transaction. It may read other tables, but must not save anything.
      */
     suspend fun <T : SyncPayload> change(
         owner: String,
         editId: String,
         domain: ServedDomain<T>,
         itemId: String,
-        edit: suspend (current: T?) -> SyncResult<T>,
+        edit: (current: T?) -> SyncResult<T>,
     ): SyncResult<Unit> =
         once(owner, editId) {
             val current = domain.table.find(owner, itemId)
@@ -109,10 +108,10 @@ class SyncEdits(
         domains: List<ServedDomain<*>>,
         after: Duration = 90.days,
     ) {
-        val before = clock.now() - after
+        val before = now() - after.inWholeMilliseconds
         for (domain in domains) {
             inTurn {
-                for ([owner, revision] in domain.table.forgetDeleted(before.toEpochMilliseconds())) {
+                for ([owner, revision] in domain.table.forgetDeleted(before)) {
                     val name = domain.key.name
                     // Deleted later doesn't always mean a higher revision: the clock may have been put back.
                     if (revision > (store.forgottenUpTo(owner)[name] ?: 0)) {
@@ -139,7 +138,7 @@ class SyncEdits(
         live.askEverybodyToLook()
     }
 
-    private suspend fun inTurn(block: suspend () -> Unit) = turns.withLock { store.inTransaction(block) }
+    private suspend fun inTurn(block: () -> Unit) = turns.withLock { store.write(block) }
 
     /** What became of an edit: the [answer] to it, and what to tell devices if it changed something. */
     private data class Taken(
@@ -154,18 +153,18 @@ class SyncEdits(
     private suspend fun once(
         owner: String,
         editId: String,
-        take: suspend () -> Taken,
+        take: () -> Taken,
     ): SyncResult<Unit> =
         turns.withLock {
             var taken: Taken? = null
             try {
                 taken =
-                    store.inTransaction {
+                    store.write {
                         if (store.isRemembered(owner, editId)) {
                             NOTHING_CHANGED
                         } else {
                             take().also {
-                                if (it.answer is SyncResult.Success) store.remember(owner, editId, clock.now())
+                                if (it.answer is SyncResult.Success) store.remember(owner, editId, now())
                             }
                         }
                     }
@@ -204,12 +203,12 @@ class SyncEdits(
 
     private fun now(): Long = clock.now().toEpochMilliseconds()
 
-    private suspend fun <T : SyncPayload> SourceTable<T>.find(
+    private fun <T : SyncPayload> SourceTable<T>.find(
         owner: String,
         itemId: String,
     ): T? = read(owner, [itemId]).firstOrNull()
 
-    private suspend fun <T : SyncPayload> SourceTable<T>.saveNext(
+    private fun <T : SyncPayload> SourceTable<T>.saveNext(
         owner: String,
         itemId: String,
         row: T,

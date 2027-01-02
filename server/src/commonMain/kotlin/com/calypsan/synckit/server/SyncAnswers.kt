@@ -34,18 +34,17 @@ class SyncAnswers(
     suspend fun changes(
         owner: String,
         cursors: Map<String, Long>,
-    ): Changes {
-        val changed =
-            buildSet {
-                for ([name, cursor] in cursors) {
-                    val table = domains[name]?.table ?: continue
-                    if (table.above(owner, since = cursor, limit = 1).isNotEmpty()) add(name)
+    ): Changes =
+        store.read {
+            val changed =
+                buildSet {
+                    for ([name, cursor] in cursors) {
+                        val table = domains[name]?.table ?: continue
+                        if (table.above(owner, since = cursor, limit = 1).isNotEmpty()) add(name)
+                    }
                 }
-            }
-        // Asked last: what is forgotten meanwhile is then mentioned either here or above.
-        val forgotten = store.forgottenUpTo(owner).filterKeys { it in cursors }
-        return Changes(changed, store.history(), forgotten)
-    }
+            Changes(changed, store.history(), store.forgottenUpTo(owner).filterKeys { it in cursors })
+        }
 
     /** The next rows of [owner]'s in [domain] above [since]: [limit] of them, or as many as the server gives at once. */
     suspend fun pull(
@@ -82,10 +81,12 @@ class SyncAnswers(
         owner: String,
         cursors: Map<String, Long>,
     ): Map<String, DomainDigest> =
-        buildMap {
-            for ([name, cursor] in cursors) {
-                val table = domains[name]?.table ?: continue
-                put(name, DigestComputer.compute(cursor, table.revisions(owner, upTo = cursor).toList()))
+        store.read {
+            buildMap {
+                for ([name, cursor] in cursors) {
+                    val table = domains[name]?.table ?: continue
+                    put(name, DigestComputer.compute(cursor, table.revisions(owner, upTo = cursor).toList()))
+                }
             }
         }
 
@@ -95,14 +96,14 @@ class SyncAnswers(
         limit: Int,
     ): SyncPage {
         // One more than is given tells whether there is more.
-        val found = table.above(owner, since, limit + 1)
+        val found = store.read { table.above(owner, since, limit + 1) }
         return pageOf(found.take(limit), hasMore = found.size > limit)
     }
 
     private suspend fun <T : SyncPayload> ServedDomain<T>.rows(
         owner: String,
         ids: List<String>,
-    ): SyncPage = pageOf(table.read(owner, ids), hasMore = false)
+    ): SyncPage = pageOf(store.read { table.read(owner, ids) }, hasMore = false)
 
     private fun <T : SyncPayload> ServedDomain<T>.pageOf(
         rows: List<T>,
