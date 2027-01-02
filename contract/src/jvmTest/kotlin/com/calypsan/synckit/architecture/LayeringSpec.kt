@@ -15,7 +15,7 @@ private val NOT_FOR_SHARED_CODE =
     ]
 
 /** The modules that are about a database. */
-private val STORAGE_MODULES = ["client-room", "outbox-room", "room-sample"]
+private val STORAGE_MODULES = ["client-room", "outbox-room", "room-sample", "server-sqldelight", "sqldelight-sample"]
 
 private val JVM_ONLY = ["java.", "javax."]
 

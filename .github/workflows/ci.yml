@@ -30,6 +30,10 @@ jobs:
           distribution: temurin
           java-version: '25'
 
+      # The native server tests link the system's SQLite.
+      - name: Install SQLite
+        run: sudo apt-get update && sudo apt-get install --yes libsqlite3-dev
+
       - name: Verify
         run: ./gradlew verifyLinux --continue
 

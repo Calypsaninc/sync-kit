@@ -1,6 +1,7 @@
 plugins {
     // Declared once at the root so each plugin is loaded into one classloader, not one per subproject.
     alias(libs.plugins.kotlinMultiplatform) apply false
+    alias(libs.plugins.sqldelight) apply false
 
     alias(libs.plugins.detekt)
 }
@@ -112,6 +113,7 @@ val everyHostChecks =
         ":room-sample:jvmTest",
         ":outbox-testing:jvmTest",
         ":server:jvmTest",
+        ":sqldelight-sample:jvmTest",
     )
 
 val library =
@@ -124,13 +126,16 @@ val library =
         ":outbox-room",
         ":outbox-testing",
     )
-// The server module is in neither list: it is built for the JVM and Linux only.
 val tested = listOf(":client", ":client-testing", ":contract", ":outbox", ":room-sample", ":outbox-testing")
+
+// Built for the JVM and Linux only, where servers run.
+val serverSide = listOf(":server", ":server-sqldelight", ":server-testing", ":sqldelight-sample")
 
 // The JVM lane can pass on code that is not common. These targets compile on every host.
 val everyHostCompiles =
     (library + ":room-sample").flatMap { listOf("$it:compileKotlinIosArm64", "$it:compileKotlinLinuxArm64") } +
-        library.map { "$it:compileKotlinJs" } + ":server:compileKotlinLinuxArm64"
+        library.map { "$it:compileKotlinJs" } +
+        serverSide.map { "$it:compileKotlinLinuxArm64" }
 
 // tools/build-logic is an included build, so its suite is addressed through the composite-build API.
 val buildLogicTests = listOf(gradle.includedBuild("build-logic").task(":convention:test"))
@@ -139,7 +144,8 @@ tasks.register("verifyLinux") {
     group = "verification"
     description = "Lint plus every test lane and build a Linux host can run, the Linux native lane included."
     dependsOn(everyHostChecks, everyHostCompiles, buildLogicTests)
-    dependsOn(tested.map { "$it:linuxX64Test" }, ":server:linuxX64Test")
+    dependsOn(tested.map { "$it:linuxX64Test" })
+    dependsOn(":server:linuxX64Test", ":sqldelight-sample:linuxX64Test")
 }
 
 tasks.register("verifyIos") {

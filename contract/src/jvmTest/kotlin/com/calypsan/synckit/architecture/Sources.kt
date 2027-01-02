@@ -20,6 +20,9 @@ internal val EXPECTED_MODULES: List<String> =
         "outbox-testing",
         "room-sample",
         "server",
+        "server-sqldelight",
+        "server-testing",
+        "sqldelight-sample",
     ]
 
 /** Source sets compiled for more than the JVM, where a JVM-only API cannot be used. */

@@ -16,6 +16,9 @@ This is the one instruction file for every coding agent; `CLAUDE.md` is a link t
 | `client-testing` | The tests every `ProgressStore` must pass, and an in-memory one. |
 | `outbox-testing` | The tests every `OutboxStore` must pass, and an in-memory one. |
 | `server` | Answers what devices ask, inside an app's own server. No database, network or login: rows come through `SourceTable`, and the app says who asks. JVM and Linux only. |
+| `server-sqldelight` | A `ServerStore` in the app's own SQLDelight database. |
+| `server-testing` | The tests every `ServerStore` and every app's `SourceTable` must pass. |
+| `sqldelight-sample` | A small server with a generated database, on which the two above are tested. Never published. |
 | `room-sample` | An app's database, as an app would write it, to test `outbox-room` and `client-room` against. Not part of the library. |
 | `tools/build-logic` | Convention plugins, compiler settings, test-count floors. |
 

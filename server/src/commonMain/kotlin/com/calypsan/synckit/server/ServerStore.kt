@@ -11,7 +11,7 @@ package com.calypsan.synckit.server
 interface ServerStore {
     /**
      * Runs [block], which only reads, and shows it the database as it was at one moment, here and in the app's own tables.
-     * Any number of them may run at the same time, also during a [write].
+     * It may be called at any time, also during a [write]. Whether it then waits is up to the store.
      */
     suspend fun <R> read(block: () -> R): R
 

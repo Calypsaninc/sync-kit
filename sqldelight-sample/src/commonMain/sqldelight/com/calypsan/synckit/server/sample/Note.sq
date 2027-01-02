@@ -1,0 +1,28 @@
+CREATE TABLE note (
+    owner TEXT NOT NULL,
+    id TEXT NOT NULL,
+    text TEXT NOT NULL,
+    revision INTEGER NOT NULL,
+    deleted_at INTEGER,
+    PRIMARY KEY (owner, id)
+);
+
+CREATE INDEX note_by_revision ON note (owner, revision);
+
+above:
+SELECT * FROM note WHERE owner = :owner AND revision > :since ORDER BY revision LIMIT :limit;
+
+byIds:
+SELECT * FROM note WHERE owner = :owner AND id IN :ids;
+
+revisions:
+SELECT id, revision FROM note WHERE owner = :owner AND deleted_at IS NULL AND revision <= :upTo;
+
+save:
+INSERT OR REPLACE INTO note (owner, id, text, revision, deleted_at) VALUES ?;
+
+highestDeleted:
+SELECT owner, max(revision) AS revision FROM note WHERE deleted_at < :before GROUP BY owner;
+
+forgetDeleted:
+DELETE FROM note WHERE deleted_at < :before;
