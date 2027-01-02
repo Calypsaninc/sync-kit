@@ -139,7 +139,7 @@ class EndToEndTest :
                     }
                     if (isSaved) phone.connection.onTheWayBack = stuck else phone.connection.onTheWayThere = stuck
                     val edit = phone.rewrite("n", "B")
-                    arrived.await()
+                    eventually({ "the edit never got $moment being saved" }) { arrived.isCompleted }
                     running.cancelAndJoin()
                     server.shown() shouldBe mapOf("n" to if (isSaved) "B" else "A")
 
