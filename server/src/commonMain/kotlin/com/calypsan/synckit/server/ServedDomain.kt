@@ -44,4 +44,25 @@ interface SourceTable<T : SyncPayload> {
         owner: String,
         upTo: Long,
     ): Map<String, Long>
+
+    /**
+     * Stores [row] as [owner]'s, in place of their row with the same id if there is one. Somebody else's row with that id
+     * is another row and stays as it is, so the table's key is the owner together with the id.
+     *
+     * Only [SyncEdits] calls it, inside [ServerStore.inTransaction].
+     */
+    suspend fun save(
+        owner: String,
+        row: T,
+    )
+
+    /**
+     * [row] with this [revision] and [deletedAt], and otherwise the same. With a [deletedAt] it may come without its
+     * content, which no device needs any more.
+     */
+    fun stamped(
+        row: T,
+        revision: Long,
+        deletedAt: Long?,
+    ): T
 }

@@ -11,6 +11,8 @@ private val everyError: List<Pair<SyncError, String>> =
     [
         SyncError.NotFound(domain = "notes", entityId = "n1", correlationId = "c1", debugInfo = "why") to
             """{"type":"SyncError.NotFound","domain":"notes","entityId":"n1",$DETAILS}""",
+        SyncError.Deleted(domain = "notes", entityId = "n1", correlationId = "c1", debugInfo = "why") to
+            """{"type":"SyncError.Deleted","domain":"notes","entityId":"n1",$DETAILS}""",
         SyncError.UnknownDomain(domain = "notes", correlationId = "c1", debugInfo = "why") to
             """{"type":"SyncError.UnknownDomain","domain":"notes",$DETAILS}""",
         SyncError.TooManyIds(requested = 300, maxIds = 200, correlationId = "c1", debugInfo = "why") to
@@ -24,6 +26,8 @@ private val everyBareError: List<Pair<SyncError, String>> =
     [
         SyncError.NotFound(domain = "notes", entityId = "n1") to
             """{"type":"SyncError.NotFound","domain":"notes","entityId":"n1"}""",
+        SyncError.Deleted(domain = "notes", entityId = "n1") to
+            """{"type":"SyncError.Deleted","domain":"notes","entityId":"n1"}""",
         SyncError.UnknownDomain(domain = "notes") to """{"type":"SyncError.UnknownDomain","domain":"notes"}""",
         SyncError.TooManyIds(requested = 300, maxIds = 200) to
             """{"type":"SyncError.TooManyIds","requested":300,"maxIds":200}""",
@@ -49,7 +53,7 @@ class SyncErrorTest :
 
         test("the codes stay as they are, because logs and stored edits hold them") {
             everyError.map { [error, _] -> error.code } shouldBe
-                ["SYNC_NOT_FOUND", "SYNC_UNKNOWN_DOMAIN", "SYNC_TOO_MANY_IDS", "SYNC_UNSUPPORTED_MATCH"]
+                ["SYNC_NOT_FOUND", "SYNC_DELETED", "SYNC_UNKNOWN_DOMAIN", "SYNC_TOO_MANY_IDS", "SYNC_UNSUPPORTED_MATCH"]
         }
 
         test("each is the server's own no") {

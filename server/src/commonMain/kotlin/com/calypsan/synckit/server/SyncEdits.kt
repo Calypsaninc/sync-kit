@@ -1,0 +1,128 @@
+package com.calypsan.synckit.server
+
+import com.calypsan.synckit.contract.SyncError
+import com.calypsan.synckit.contract.SyncPayload
+import com.calypsan.synckit.contract.SyncResult
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlin.time.Clock
+
+/**
+ * Takes the edits that devices send, and every other change to a synced row. A change made past it gets no revision, and
+ * devices don't hear of it.
+ *
+ * - An edit counts once. If it comes again because the answer was lost, it is accepted again and nothing changes.
+ * - A refused edit is not remembered. If it comes again, it is judged afresh.
+ * - Edits take turns, and each is saved before the next gets its revision. So revisions become visible in order.
+ * - A person only changes their own rows. Somebody else's row is one that isn't there.
+ * - What was deleted stays deleted.
+ *
+ * Have one of these for a database, in one process: the turns are kept here. If something is thrown, nothing of the edit
+ * remains.
+ *
+ * As in [SyncAnswers], the owner is the person who is signed in, never somebody the device names.
+ */
+class SyncEdits(
+    private val store: ServerStore,
+    private val clock: Clock,
+) {
+    private val turns = Mutex()
+
+    /**
+     * Saves what [edit] makes of [owner]'s row [itemId], under the next revision. [edit] gets the row as it is now, or
+     * null if there is none:
+     *
+     * - To add a row and leave one that is there alone, give the current one back.
+     * - To change only a row that is there, answer null with [SyncError.NotFound].
+     *
+     * It has to give a changed row as a new one. Changing the current one in place would look like no change at all.
+     *
+     * The revision and `deletedAt` of the row it gives don't matter. A row that is as it was gets no new revision. A
+     * deleted one is refused with [SyncError.Deleted], without asking [edit].
+     *
+     * [edit] runs inside the transaction. It may read, but must not save anything or use this class: that would wait for
+     * its own turn, forever.
+     */
+    suspend fun <T : SyncPayload> change(
+        owner: String,
+        editId: String,
+        domain: ServedDomain<T>,
+        itemId: String,
+        edit: suspend (current: T?) -> SyncResult<T>,
+    ): SyncResult<Unit> =
+        once(owner, editId) {
+            val current = domain.table.find(owner, itemId)
+            if (current?.deletedAt != null) {
+                return@once SyncResult.Failure(SyncError.Deleted(domain.key.name, itemId))
+            }
+            when (val result = edit(current)) {
+                is SyncResult.Failure -> {
+                    result
+                }
+
+                is SyncResult.Success -> {
+                    val row = result.value
+                    val isAsItWas = current != null && domain.table.stamped(row, current.revision, null) == current
+                    if (!isAsItWas) domain.table.saveNext(owner = owner, itemId = itemId, row = row, deletedAt = null)
+                    ACCEPTED
+                }
+            }
+        }
+
+    /**
+     * Deletes [owner]'s row [itemId]. It stays as a deleted row under the next revision, which is how devices learn of it.
+     * If it is deleted already, or was never there, that is accepted and nothing changes.
+     */
+    suspend fun <T : SyncPayload> delete(
+        owner: String,
+        editId: String,
+        domain: ServedDomain<T>,
+        itemId: String,
+    ): SyncResult<Unit> =
+        once(owner, editId) {
+            val current = domain.table.find(owner, itemId)
+            if (current != null && current.deletedAt == null) {
+                val now = clock.now().toEpochMilliseconds()
+                domain.table.saveNext(owner = owner, itemId = itemId, row = current, deletedAt = now)
+            }
+            ACCEPTED
+        }
+
+    /** Waits for its turn, then runs [take] and remembers the edit in one transaction, unless it was accepted before. */
+    private suspend fun once(
+        owner: String,
+        editId: String,
+        take: suspend () -> SyncResult<Unit>,
+    ): SyncResult<Unit> =
+        turns.withLock {
+            store.inTransaction {
+                if (store.isRemembered(owner, editId)) {
+                    ACCEPTED
+                } else {
+                    take().also { if (it is SyncResult.Success) store.remember(owner, editId) }
+                }
+            }
+        }
+
+    private suspend fun <T : SyncPayload> SourceTable<T>.find(
+        owner: String,
+        itemId: String,
+    ): T? = read(owner, [itemId]).firstOrNull()
+
+    private suspend fun <T : SyncPayload> SourceTable<T>.saveNext(
+        owner: String,
+        itemId: String,
+        row: T,
+        deletedAt: Long?,
+    ) {
+        val revision = store.nextRevision()
+        val next = stamped(row, revision, deletedAt)
+        check(next.id == itemId) { "An edit of $itemId gave the row ${next.id}" }
+        check(next.revision == revision && next.deletedAt == deletedAt) { "The table did not stamp the row $itemId" }
+        save(owner, next)
+    }
+
+    private companion object {
+        val ACCEPTED = SyncResult.Success(Unit)
+    }
+}

@@ -32,6 +32,18 @@ sealed interface SyncError : SyncFailure {
         override val code: String get() = "SYNC_NOT_FOUND"
     }
 
+    /** The row was deleted, and what was deleted stays deleted: an edit of it is too late. */
+    @Serializable
+    @SerialName("SyncError.Deleted")
+    data class Deleted(
+        val domain: String,
+        val entityId: String,
+        override val correlationId: String? = null,
+        override val debugInfo: String? = null,
+    ) : SyncError {
+        override val code: String get() = "SYNC_DELETED"
+    }
+
     /** This server does not have the domain, usually because it is older or newer than the app. The app skips it. */
     @Serializable
     @SerialName("SyncError.UnknownDomain")
