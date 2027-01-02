@@ -87,8 +87,6 @@ class SyncLoop(
                         val _ = ask()
                     }
                 }
-                // What is left is from before, and may be somebody else's.
-                val _ = live.take()
                 val first = ask()
                 launch { live.listen(untilBack = ::awaitRecovery) }
                 launch { keepSending(first) }
@@ -223,48 +221,49 @@ class SyncLoop(
 
     /** Asks what changed and fetches it. Each domain that is then up to date is compared with the server's if that is due. */
     private suspend fun catchUp(person: String): SyncResult<Unit> {
+        // What has come in so far is fetched now. It may also be from before the server was restored, or somebody else's.
+        val _ = live.take()
         val changes =
             when (val answer = attempt { client.changes(person, domains) }) {
                 is SyncResult.Failure -> return answer
                 is SyncResult.Success -> answer.value
             }
-        val upToDate = mutableListOf<SyncDomain<*>>()
-        val result =
-            inEach(domains) { domain ->
-                client.follow(person, domain, changes).also { if (it is SyncResult.Success) upToDate += domain }
-            }
-        if (result is SyncResult.Failure && result.failure.meaning.isUnreached()) return result
+        val followed = inEach(domains) { domain -> client.follow(person, domain, changes) }
+        if (followed.values.any { it.isUnreached() }) return followed.trouble()
+        val upToDate = followed.filterValues { it is SyncResult.Success }.keys.toList()
         val comparison =
             when (val different = attempt { SyncResult.Success(client.differing(person, upToDate)) }) {
                 is SyncResult.Failure -> different
-                is SyncResult.Success -> inEach(different.value) { domain -> client.putRight(person, domain) }
+                is SyncResult.Success -> inEach(different.value) { domain -> client.putRight(person, domain) }.trouble()
             }
-        return firstFailure(result, comparison)
+        return firstFailure(followed.trouble(), comparison)
     }
 
-    /**
-     * Does [work] in each of [domains]. Trouble with one doesn't hold up the others, but it is returned. That the server
-     * doesn't have a domain is none.
-     */
+    /** What [work] comes to in each of [domains]. Trouble with one doesn't hold up the others, unless nobody was there. */
     private suspend fun inEach(
         domains: List<SyncDomain<*>>,
         work: suspend (SyncDomain<*>) -> SyncResult<Unit>,
-    ): SyncResult<Unit> {
-        var result: SyncResult<Unit> = SyncResult.Success(Unit)
-        for (domain in domains) {
-            val outcome = attempt { work(domain) }
-            if (outcome !is SyncResult.Failure || outcome.failure is SyncError.UnknownDomain) continue
-            result = firstFailure(result, outcome)
-            if (outcome.failure.meaning.isUnreached()) break
+    ): Map<SyncDomain<*>, SyncResult<Unit>> =
+        buildMap {
+            for (domain in domains) {
+                val outcome = attempt { work(domain) }
+                put(domain, outcome)
+                if (outcome.isUnreached()) break
+            }
         }
-        return result
-    }
 
     private companion object {
         val FETCHES_FIRST_FOR = 10.seconds
         val AFTER_QUEUE_TROUBLE = 1.minutes
     }
 }
+
+private fun SyncResult<*>.isUnreached(): Boolean = this is SyncResult.Failure && failure.meaning.isUnreached()
+
+/** The first failure, if there is one. That the server doesn't have a domain is none. */
+private fun Map<SyncDomain<*>, SyncResult<Unit>>.trouble(): SyncResult<Unit> =
+    values.firstOrNull { it is SyncResult.Failure && it.failure !is SyncError.UnknownDomain }
+        ?: SyncResult.Success(Unit)
 
 private fun firstFailure(
     one: SyncResult<Unit>,

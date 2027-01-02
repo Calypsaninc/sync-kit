@@ -10,7 +10,10 @@ import io.kotest.core.test.testCoroutineScheduler
 import io.kotest.matchers.collections.shouldBeEmpty
 import io.kotest.matchers.maps.shouldBeEmpty
 import io.kotest.matchers.shouldBe
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlin.time.Clock
 import kotlin.time.Duration.Companion.days
 import kotlin.time.Duration.Companion.hours
@@ -110,6 +113,26 @@ class StartingOverTest :
                 phone.server.isRestoredTo()
                 phone.syncing {}
                 phone.shown().shouldBeEmpty()
+            }
+
+            test("a live change from before it that was still waiting doesn't come back") {
+                val phone = syncedPhone()
+                val gate = CompletableDeferred<Unit>()
+                phone.server.isLive = true
+                phone.server.beforeReadArrives = { gate.await() }
+                phone.syncing { loop ->
+                    // While the phone reads this again, everything else waits.
+                    phone.edit("b", "B")
+                    delay(aMoment)
+                    phone.server.tells(Note("a", 4, "A, changed"))
+                    val syncing = launch { loop.syncNow() shouldBe done }
+                    delay(aMoment)
+                    phone.server.isRestoredTo(a, b, c)
+                    gate.complete(Unit)
+                    syncing.join()
+                    delay(aMoment)
+                    phone.table.rows["a"] shouldBe a
+                }
             }
 
             test("a server that stops giving its history's name doesn't count as restored, until it gives another") {
@@ -332,6 +355,37 @@ class StartingOverTest :
                     phone.server.asked.clear()
                     delay(1.hours)
                     phone.startsOver() shouldBe 0
+                }
+            }
+
+            test("what it was putting right when the app was stopped is finished later") {
+                val phone = syncedPhone()
+                phone.server.isComparable = true
+                phone.table.rows.remove("c")
+                // The first page is the only one that is asked for from the beginning.
+                phone.server.beforePageArrives = { if (phone.startsOver() > 0) awaitCancellation() }
+                phone.syncing { delay(1.days + 1.minutes) }
+                phone.startsOver() shouldBe 1
+                phone.shown().keys shouldBe setOf("a", "b")
+                phone.server.beforePageArrives = {}
+                phone.server.asked.clear()
+                phone.syncing {
+                    phone.shown().keys shouldBe setOf("a", "b", "c")
+                    delay(1.hours)
+                    phone.startsOver() shouldBe 1
+                }
+            }
+
+            test("is not tried once the server is out of reach, whatever went wrong before that") {
+                val phone = syncedPhone()
+                phone.server.isComparable = true
+                phone.server.pullFailures["tags"] = SyncError.NotFound("tags", "t1")
+                phone.server.pullFailures["labels"] = Offline
+                val others =
+                    ["tags", "labels"].map { SyncDomain(SyncDomainKey(it, Note.serializer()), MemoryTable<Note>()) }
+                phone.syncing(phone.loop([phone.notes] + others)) {
+                    delay(1.days + 1.hours)
+                    phone.server.compared.shouldBeEmpty()
                 }
             }
 
