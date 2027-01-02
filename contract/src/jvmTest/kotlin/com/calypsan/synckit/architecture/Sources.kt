@@ -19,6 +19,7 @@ internal val EXPECTED_MODULES: List<String> =
         "outbox-room",
         "outbox-testing",
         "room-sample",
+        "server",
     ]
 
 /** Source sets compiled for more than the JVM, where a JVM-only API cannot be used. */

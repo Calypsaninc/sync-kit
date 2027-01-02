@@ -1,5 +1,6 @@
 package com.calypsan.synckit.client
 
+import com.calypsan.synckit.contract.Changes
 import com.calypsan.synckit.contract.FailureMeaning
 import com.calypsan.synckit.contract.SyncDomainKey
 import com.calypsan.synckit.contract.SyncError

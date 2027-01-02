@@ -1,6 +1,7 @@
 package com.calypsan.synckit.client
 
 import com.calypsan.synckit.client.testing.InMemoryProgressStore
+import com.calypsan.synckit.contract.Changes
 import com.calypsan.synckit.contract.DigestComputer
 import com.calypsan.synckit.contract.DomainDigest
 import com.calypsan.synckit.contract.FailureMeaning

@@ -1,5 +1,6 @@
 package com.calypsan.synckit.client
 
+import com.calypsan.synckit.contract.Changes
 import kotlin.time.Instant
 
 /**

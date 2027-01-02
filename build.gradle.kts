@@ -111,6 +111,7 @@ val everyHostChecks =
         ":outbox:jvmTest",
         ":room-sample:jvmTest",
         ":outbox-testing:jvmTest",
+        ":server:jvmTest",
     )
 
 val library =
@@ -123,12 +124,13 @@ val library =
         ":outbox-room",
         ":outbox-testing",
     )
+// The server module is in neither list: it is built for the JVM and Linux only.
 val tested = listOf(":client", ":client-testing", ":contract", ":outbox", ":room-sample", ":outbox-testing")
 
 // The JVM lane can pass on code that is not common. These targets compile on every host.
 val everyHostCompiles =
     (library + ":room-sample").flatMap { listOf("$it:compileKotlinIosArm64", "$it:compileKotlinLinuxArm64") } +
-        library.map { "$it:compileKotlinJs" }
+        library.map { "$it:compileKotlinJs" } + ":server:compileKotlinLinuxArm64"
 
 // tools/build-logic is an included build, so its suite is addressed through the composite-build API.
 val buildLogicTests = listOf(gradle.includedBuild("build-logic").task(":convention:test"))
@@ -137,7 +139,7 @@ tasks.register("verifyLinux") {
     group = "verification"
     description = "Lint plus every test lane and build a Linux host can run, the Linux native lane included."
     dependsOn(everyHostChecks, everyHostCompiles, buildLogicTests)
-    dependsOn(tested.map { "$it:linuxX64Test" })
+    dependsOn(tested.map { "$it:linuxX64Test" }, ":server:linuxX64Test")
 }
 
 tasks.register("verifyIos") {
