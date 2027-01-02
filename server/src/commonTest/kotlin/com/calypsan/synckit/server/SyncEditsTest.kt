@@ -6,6 +6,7 @@ import com.calypsan.synckit.contract.SyncResult
 import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.core.spec.style.FunSpec
 import io.kotest.matchers.shouldBe
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancelAndJoin
@@ -219,6 +220,20 @@ class SyncEditsTest :
                 shouldThrow<IllegalStateException> { server.edits.delete("ann", "e2", notes, "n") }
                 server.note() shouldBe Note("n", 1, "A")
             }
+        }
+
+        test("being cancelled is never an answer, neither while the app is asked nor while saving") {
+            val server = Editing()
+            val stopped = CancellationException("stopped")
+            shouldThrow<CancellationException> {
+                server.edits.change("ann", "e1", server.notes, "n") { throw stopped }
+            } shouldBe stopped
+            server.noteRows.saveTrouble = stopped
+            shouldThrow<CancellationException> { server.write("e1", "A") } shouldBe stopped
+            server.noteRows.saveTrouble = null
+            server.note() shouldBe null
+            server.write("e1", "A") shouldBe ACCEPTED
+            server.note() shouldBe Note("n", 1, "A")
         }
 
         context("edits at the same time") {

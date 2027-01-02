@@ -35,6 +35,8 @@ class SyncEdits(
      * - To add a row and leave one that is there alone, give the current one back.
      * - To change only a row that is there, answer null with [SyncError.NotFound].
      *
+     * It has to give a changed row as a new one. Changing the current one in place would look like no change at all.
+     *
      * The revision and `deletedAt` of the row it gives don't matter. A row that is as it was gets no new revision. A
      * deleted one is refused with [SyncError.Deleted], without asking [edit].
      *
