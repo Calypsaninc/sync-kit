@@ -1,6 +1,7 @@
 package com.calypsan.synckit.client.testing
 
 import com.calypsan.synckit.client.PassedOver
+import com.calypsan.synckit.client.Progress
 import com.calypsan.synckit.client.ProgressStore
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.sync.Mutex
@@ -15,7 +16,7 @@ import kotlin.coroutines.CoroutineContext
  */
 class InMemoryProgressStore : ProgressStore {
     private data class Contents(
-        val cursors: Map<Pair<String, String>, Long> = emptyMap(),
+        val progress: Map<Pair<String, String>, Progress> = emptyMap(),
         val passedOver: Map<Triple<String, String, String?>, PassedOver> = emptyMap(),
     )
 
@@ -43,17 +44,17 @@ class InMemoryProgressStore : ProgressStore {
         }
     }
 
-    override suspend fun cursor(
+    override suspend fun progress(
         owner: String,
         domain: String,
-    ): Long = inTransaction { contents.cursors[owner to domain] ?: 0 }
+    ): Progress? = inTransaction { contents.progress[owner to domain] }
 
-    override suspend fun saveCursor(
+    override suspend fun saveProgress(
         owner: String,
         domain: String,
-        cursor: Long,
+        progress: Progress,
     ) {
-        inTransaction { contents = contents.copy(cursors = contents.cursors + ((owner to domain) to cursor)) }
+        inTransaction { contents = contents.copy(progress = contents.progress + ((owner to domain) to progress)) }
     }
 
     override suspend fun savePassedOver(row: PassedOver) {

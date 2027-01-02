@@ -9,11 +9,16 @@ import androidx.room3.Entity
  * The table is part of your database, so changing it takes a migration in your app. A release of the kit that needs one
  * says so.
  */
-@Entity(tableName = "sync_cursor", primaryKeys = ["owner", "domain"])
-data class CursorRow(
+@Entity(tableName = "sync_progress", primaryKeys = ["owner", "domain"])
+data class ProgressRow(
     val owner: String,
     val domain: String,
     val cursor: Long,
+    val history: String?,
+    val forgottenUpTo: Long,
+    /** In milliseconds since 1970. */
+    val checkedAt: Long?,
+    val isInDoubt: Boolean,
 )
 
 /** One row that was passed over, as stored. */

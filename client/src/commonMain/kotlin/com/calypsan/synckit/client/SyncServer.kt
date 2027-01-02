@@ -1,5 +1,7 @@
 package com.calypsan.synckit.client
 
+import com.calypsan.synckit.contract.DigestComputer
+import com.calypsan.synckit.contract.DomainDigest
 import com.calypsan.synckit.contract.SyncFrame
 import com.calypsan.synckit.contract.SyncPage
 import com.calypsan.synckit.contract.SyncResult
@@ -8,12 +10,20 @@ import kotlinx.coroutines.flow.Flow
 /** The app's connection to its server. */
 interface SyncServer {
     /**
-     * Which domains have anything above the revision given for them, deleted rows included. A domain the server doesn't
-     * have is left out.
+     * What is new above the revision given for each domain.
      *
      * For a server that can't tell, leave this as it is, or return all the names: each domain is then asked for.
      */
-    suspend fun changes(cursors: Map<String, Long>): SyncResult<Set<String>> = SyncResult.Success(cursors.keys)
+    suspend fun changes(cursors: Map<String, Long>): SyncResult<Changes> = SyncResult.Success(Changes(cursors.keys))
+
+    /**
+     * For each domain the fingerprint of its rows up to the revision given for it, made with [DigestComputer]. Only rows
+     * that are there count, not deleted ones. A domain that is left out is not compared.
+     *
+     * The device asks once a day. Where the answer isn't what it has itself, it reads the whole domain again.
+     */
+    suspend fun digests(cursors: Map<String, Long>): SyncResult<Map<String, DomainDigest>> =
+        SyncResult.Success(emptyMap())
 
     /**
      * The next rows of [domain] with a revision above [since], lowest first and deleted ones included, at most [limit] of
@@ -47,3 +57,23 @@ interface SyncServer {
      */
     fun live(): Flow<SyncFrame>? = null
 }
+
+/** What a server says when it is asked what changed. */
+data class Changes(
+    /**
+     * The domains with anything above the revision given for them, deleted rows included. A domain the server doesn't have
+     * is left out.
+     */
+    val domains: Set<String>,
+    /**
+     * Names the server's history of revisions. It has to be another one after a backup was restored, because revisions are
+     * then given out a second time. So it can't come out of the backup itself. A device that knew another one reads
+     * everything again. Null if the server has none.
+     */
+    val history: String? = null,
+    /**
+     * For each domain that no longer remembers all its deleted rows, the highest revision of one that it forgot. A device
+     * that hadn't come that far reads the domain again, because it may have missed a delete.
+     */
+    val forgottenUpTo: Map<String, Long> = emptyMap(),
+)

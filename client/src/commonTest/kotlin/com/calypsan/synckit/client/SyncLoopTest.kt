@@ -28,6 +28,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.Json
+import kotlin.time.Clock
 import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Duration.Companion.seconds
 import kotlin.time.Instant
@@ -129,13 +130,13 @@ class SyncLoopTest :
             test("only the domains that have something new are asked for") {
                 val phone = phone()
                 phone.server.has(Note("a", 1, "A"))
-                phone.server.changesAnswer = { SyncResult.Success(setOf("tags")) }
+                phone.server.changesAnswer = { SyncResult.Success(Changes(setOf("tags"))) }
                 phone.syncing(phone.loop([phone.notes, labels()])) { phone.server.pulled shouldBe ["tags"] }
             }
 
             test("the server is told how far the device is") {
                 val phone = phone()
-                phone.store.saveCursor("ann", "notes", 7)
+                phone.store.saveProgress("ann", "notes", Progress(7))
                 phone.syncing(phone.loop([phone.notes, labels()])) {
                     phone.server.askedWhatChanged shouldBe [mapOf("notes" to 7L, "tags" to 0L)]
                     phone.server.pulled.shouldBeEmpty()
@@ -157,7 +158,7 @@ class SyncLoopTest :
                             ids: List<String>,
                         ) = phone.server.read(domain, ids)
                     }
-                val client = SyncClient(older, phone.store, phone.outbox, Json, appVersion = "1.0")
+                val client = SyncClient(older, phone.store, phone.outbox, Json, appVersion = "1.0", clock = Clock.System)
                 phone.syncing(SyncLoop(client, phone.outbox, [phone.notes, labels()])) {
                     phone.server.pulled shouldBe ["notes", "tags"]
                 }

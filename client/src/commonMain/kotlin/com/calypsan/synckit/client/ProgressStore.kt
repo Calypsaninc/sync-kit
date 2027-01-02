@@ -1,5 +1,7 @@
 package com.calypsan.synckit.client
 
+import kotlin.time.Instant
+
 /**
  * Where a [SyncClient] keeps how far each person's copy has come, and what it had to pass over. It only stores: every rule
  * is the client's.
@@ -14,16 +16,17 @@ interface ProgressStore {
      */
     suspend fun <R> inTransaction(block: suspend () -> R): R
 
-    /** The revision up to which [owner] has everything in [domain]; 0 if nothing was ever saved. */
-    suspend fun cursor(
+    /** How far [owner]'s copy of [domain] has come; null if nothing was ever saved. */
+    suspend fun progress(
         owner: String,
         domain: String,
-    ): Long
+    ): Progress?
 
-    suspend fun saveCursor(
+    /** Stores [progress] in place of what was there. */
+    suspend fun saveProgress(
         owner: String,
         domain: String,
-        cursor: Long,
+        progress: Progress,
     )
 
     /** Stores [row] in place of any other for the same owner, domain and item. */
@@ -41,6 +44,20 @@ interface ProgressStore {
         itemId: String?,
     )
 }
+
+/** How far a person's copy of one domain has come. */
+data class Progress(
+    /** The revision up to which everything is here. */
+    val cursor: Long = 0,
+    /** The [Changes.history] the copy was made from; null if the server never gave one. */
+    val history: String? = null,
+    /** The [Changes.forgottenUpTo] when the copy was begun, or last read from the beginning. */
+    val forgottenUpTo: Long = 0,
+    /** When the copy was last known to be like the server's; null if it never was compared. To the millisecond. */
+    val checkedAt: Instant? = null,
+    /** Whether the copy was found to be different from the server's, and has not been read from the beginning since. */
+    val isInDoubt: Boolean = false,
+)
 
 /** A row the server sent and this version of the app could not read or save. The device keeps what it had. */
 data class PassedOver(
