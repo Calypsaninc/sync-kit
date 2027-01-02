@@ -12,6 +12,7 @@ import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.core.spec.style.FunSpec
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.types.shouldBeInstanceOf
+import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 
@@ -29,7 +30,13 @@ private class MemoryTable(
     /** How many rows were asked for, each time. */
     val limits = mutableListOf<Int>()
 
-    private fun of(owner: String) = rows[owner].orEmpty()
+    /** What it throws instead of answering, if anything. */
+    var trouble: Exception? = null
+
+    private fun of(owner: String): List<Note> {
+        trouble?.let { throw it }
+        return rows[owner].orEmpty()
+    }
 
     override suspend fun above(
         owner: String,
@@ -203,9 +210,29 @@ class SyncAnswersTest :
             answers.digests("bea", mapOf("notes" to 5L)) shouldBe mapOf("notes" to digestOf(5, hers))
         }
 
+        test("a table that fails or is cancelled gives no answer, because an empty one would say that nothing is there") {
+            val server = Server()
+            val answers = server.answers
+            for (trouble in [IllegalStateException("the disk is broken"), CancellationException("stopped")]) {
+                server.notes.trouble = trouble
+                val asked: List<suspend () -> Any> =
+                    [
+                        { answers.changes("ann", mapOf("notes" to 0L)) },
+                        { answers.pull("ann", "notes", since = 0, limit = 2) },
+                        { answers.read("ann", "notes", ["a"]) },
+                        { answers.digests("ann", mapOf("notes" to 5L)) },
+                    ]
+                for (ask in asked) shouldThrow<IllegalStateException> { ask() } shouldBe trouble
+            }
+            server.notes.trouble = null
+            answers.read("ann", "notes", ["a"]).page().notes() shouldBe [a]
+        }
+
         test("two domains can't have the same name, and a page holds at least one row and can be asked for") {
             val notes = ServedDomain(SyncDomainKey("notes", Note.serializer()), MemoryTable(emptyMap()))
             shouldThrow<IllegalArgumentException> { SyncAnswers([notes, notes], Json) }
+            val _ = SyncAnswers([notes], Json)
+            val _ = SyncAnswers([notes], Json, mostAtOnce = Int.MAX_VALUE - 1)
             for (none in [0, Int.MAX_VALUE]) {
                 shouldThrow<IllegalArgumentException> { SyncAnswers([notes], Json, mostAtOnce = none) }
             }

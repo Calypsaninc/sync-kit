@@ -17,6 +17,9 @@ class ServedDomain<T : SyncPayload>(
 /**
  * The app's own table for one [ServedDomain]. Every row belongs to one person, its owner.
  *
+ * Revisions have to become visible in order: once a row can be read, no row of the same owner may appear with a lower one.
+ * A device that has seen the higher one never asks for it. So a write has to be complete before the next takes its revision.
+ *
  * The owner is who asks, as the app's login has it. Never give a row of anybody else, not even if its id is asked for.
  */
 interface SourceTable<T : SyncPayload> {
