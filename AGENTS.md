@@ -15,6 +15,7 @@ This is the one instruction file for every coding agent; `CLAUDE.md` is a link t
 | `client-room` | A `ProgressStore` in the app's own Room database. |
 | `client-testing` | The tests every `ProgressStore` must pass, and an in-memory one. |
 | `outbox-testing` | The tests every `OutboxStore` must pass, and an in-memory one. |
+| `server` | Answers what devices ask, inside an app's own server. No database, network or login: rows come through `SourceTable`, and the app says who asks. JVM and Linux only. |
 | `room-sample` | An app's database, as an app would write it, to test `outbox-room` and `client-room` against. Not part of the library. |
 | `tools/build-logic` | Convention plugins, compiler settings, test-count floors. |
 

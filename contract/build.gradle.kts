@@ -52,11 +52,11 @@ val architectureSpecs =
             .replace('/', '.')
     }
 val equalitySpec = "com.calypsan.synckit.contract.ShouldBeIsEqualsSpec"
-failBelowDiscoveredTestCount("jvmTest", floor = 71, anchorSpecs = architectureSpecs + equalitySpec)
+failBelowDiscoveredTestCount("jvmTest", floor = 73, anchorSpecs = architectureSpecs + equalitySpec)
 // A native lane runs only on its own host; elsewhere it is skipped, so its floor is too.
 if (HostManager.hostIsLinux) {
-    failBelowDiscoveredTestCount("linuxX64Test", floor = 42, anchorSpecs = listOf(equalitySpec))
+    failBelowDiscoveredTestCount("linuxX64Test", floor = 44, anchorSpecs = listOf(equalitySpec))
 }
 if (HostManager.hostIsMac) {
-    failBelowDiscoveredTestCount("iosSimulatorArm64Test", floor = 42, anchorSpecs = listOf(equalitySpec))
+    failBelowDiscoveredTestCount("iosSimulatorArm64Test", floor = 44, anchorSpecs = listOf(equalitySpec))
 }

@@ -14,6 +14,18 @@ class EnvelopeWireFormTest :
             wireJson.decodeFromString<SyncPage>(json) shouldBe page
         }
 
+        test("Changes keeps its field names") {
+            val changes = Changes(setOf("notes"), history = "h1", forgottenUpTo = mapOf("tags" to 7L))
+            val json = """{"domains":["notes"],"history":"h1","forgottenUpTo":{"tags":7}}"""
+            wireJson.encodeToString(changes) shouldBe json
+            wireJson.decodeFromString<Changes>(json) shouldBe changes
+        }
+
+        test("Changes with only domains is read as from a server that has nothing else to say") {
+            wireJson.decodeFromString<Changes>("""{"domains":["notes"]}""") shouldBe
+                Changes(setOf("notes"), history = null, forgottenUpTo = emptyMap())
+        }
+
         test("Mutated keeps its field names and carries its frames") {
             val mutated = Mutated(value = "ok", frames = [SyncFrame(domain = "notes", revision = 7L, json = "{}")])
             val json = """{"value":"ok","frames":[{"domain":"notes","revision":7,"json":"{}"}]}"""

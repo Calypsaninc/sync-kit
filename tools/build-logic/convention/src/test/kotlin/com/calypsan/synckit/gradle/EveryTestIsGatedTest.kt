@@ -63,6 +63,7 @@ class EveryTestIsGatedTest {
                 "outbox/src/commonTest" to ":outbox:jvmTest",
                 "room-sample/src/commonTest" to ":room-sample:jvmTest",
                 "room-sample/src/jvmTest" to ":room-sample:jvmTest",
+                "server/src/commonTest" to ":server:jvmTest",
                 "outbox-testing/src/commonTest" to ":outbox-testing:jvmTest",
                 "tools/build-logic/convention/src/test" to ":convention:test",
             )
