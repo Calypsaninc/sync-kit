@@ -131,11 +131,15 @@ class SyncEdits(
      * The [name] must never have been used before, not even after the backup was made, so take a random one.
      */
     suspend fun startNewHistory(name: String) {
-        inTurn {
-            require(store.history() != name) { "The history is called $name already" }
-            store.saveHistory(name)
+        try {
+            inTurn {
+                require(store.history() != name) { "The history is called $name already" }
+                store.saveHistory(name)
+            }
+        } finally {
+            // Even if something went wrong: it may have been saved after all.
+            live.askEverybodyToLook()
         }
-        live.askEverybodyToLook()
     }
 
     private suspend fun inTurn(block: () -> Unit) = turns.withLock { store.write(block) }

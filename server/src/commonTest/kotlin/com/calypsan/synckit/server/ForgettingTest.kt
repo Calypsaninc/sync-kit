@@ -14,9 +14,11 @@ import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.take
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.Json
 import kotlin.time.Duration.Companion.days
 import kotlin.time.Duration.Companion.milliseconds
+import kotlin.time.Duration.Companion.seconds
 
 private suspend fun Editing.forget() = edits.forgetDeleted([notes, tags])
 
@@ -140,24 +142,39 @@ class ForgettingTest :
 
             test("when a new one begins, everybody who is connected is asked to look") {
                 val server = Editing()
-                coroutineScope {
-                    val begun = List(2) { CompletableDeferred<Unit>() }
-                    val heard =
-                        ["ann", "bea"].zip(begun).map { [owner, signal] ->
-                            async {
-                                server.live
-                                    .listen(owner)
-                                    .onEach { val _ = signal.complete(Unit) }
-                                    .take(2)
-                                    .toList()
-                            }
-                        }
-                    begun.forEach { it.await() }
-                    server.edits.startNewHistory("second")
-                    heard.forEach { it.await().last().message() shouldBe SyncControl.DataChanged }
+                everybodyIsAskedToLook(server) { server.edits.startNewHistory("second") }
+            }
+
+            test("when a new one may have begun although something went wrong, everybody is asked to look too") {
+                val server = Editing()
+                everybodyIsAskedToLook(server) {
+                    server.store.onSaved = { error("no answer") }
+                    shouldThrow<IllegalStateException> { server.edits.startNewHistory("second") }
                 }
+                server.changes().history shouldBe "second"
             }
         }
     })
+
+/** Checks that [block] has two connected people look at the server. */
+private suspend fun everybodyIsAskedToLook(
+    server: Editing,
+    block: suspend () -> Unit,
+) = coroutineScope {
+    val begun = List(2) { CompletableDeferred<Unit>() }
+    val heard =
+        ["ann", "bea"].zip(begun).map { [owner, signal] ->
+            async {
+                server.live
+                    .listen(owner)
+                    .onEach { val _ = signal.complete(Unit) }
+                    .take(2)
+                    .toList()
+            }
+        }
+    begun.forEach { it.await() }
+    block()
+    withTimeout(5.seconds) { heard.forEach { it.await().last().message() shouldBe SyncControl.DataChanged } }
+}
 
 private fun SyncFrame.message(): SyncControl = Json.decodeFromString(SyncControl.serializer(), json)
