@@ -15,13 +15,14 @@ kotlin {
         commonMain.dependencies {
             // `api`: callers pass and receive the contract's types.
             api(projects.contract)
+            implementation(libs.kotlinx.coroutines.core)
         }
     }
 }
 
 // Collapse guards: see the contract module's build script.
-val anchor = "com.calypsan.synckit.server.SyncAnswersTest"
-failBelowDiscoveredTestCount("jvmTest", floor = 18, anchorSpecs = listOf(anchor))
+val anchors = listOf("com.calypsan.synckit.server.SyncAnswersTest", "com.calypsan.synckit.server.SyncEditsTest")
+failBelowDiscoveredTestCount("jvmTest", floor = 36, anchorSpecs = anchors)
 if (HostManager.hostIsLinux) {
-    failBelowDiscoveredTestCount("linuxX64Test", floor = 18, anchorSpecs = listOf(anchor))
+    failBelowDiscoveredTestCount("linuxX64Test", floor = 36, anchorSpecs = anchors)
 }

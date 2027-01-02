@@ -6,57 +6,13 @@ import com.calypsan.synckit.contract.DomainDigest
 import com.calypsan.synckit.contract.SyncDomainKey
 import com.calypsan.synckit.contract.SyncError
 import com.calypsan.synckit.contract.SyncPage
-import com.calypsan.synckit.contract.SyncPayload
 import com.calypsan.synckit.contract.SyncResult
 import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.core.spec.style.FunSpec
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.types.shouldBeInstanceOf
 import kotlinx.coroutines.CancellationException
-import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
-
-@Serializable
-private data class Note(
-    override val id: String,
-    override val revision: Long,
-    val text: String = "",
-    override val deletedAt: Long? = null,
-) : SyncPayload
-
-private class MemoryTable(
-    private val rows: Map<String, List<Note>>,
-) : SourceTable<Note> {
-    /** How many rows were asked for, each time. */
-    val limits = mutableListOf<Int>()
-
-    /** What it throws instead of answering, if anything. */
-    var trouble: Exception? = null
-
-    private fun of(owner: String): List<Note> {
-        trouble?.let { throw it }
-        return rows[owner].orEmpty()
-    }
-
-    override suspend fun above(
-        owner: String,
-        since: Long,
-        limit: Int,
-    ): List<Note> {
-        limits += limit
-        return of(owner).filter { it.revision > since }.sortedBy { it.revision }.take(limit)
-    }
-
-    override suspend fun read(
-        owner: String,
-        ids: List<String>,
-    ): List<Note> = of(owner).filter { it.id in ids }
-
-    override suspend fun revisions(
-        owner: String,
-        upTo: Long,
-    ): Map<String, Long> = of(owner).filter { it.deletedAt == null && it.revision <= upTo }.associate { it.id to it.revision }
-}
 
 private val a = Note("a", 1, "A")
 private val b = Note("b", 3, "B")
