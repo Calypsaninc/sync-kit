@@ -23,6 +23,8 @@ kotlin {
         }
         commonTest.dependencies {
             implementation(projects.serverTesting)
+            implementation(projects.clientTesting)
+            implementation(projects.outboxTesting)
             implementation(libs.kotlinx.coroutines.core)
         }
         jvmTest.dependencies {
@@ -43,8 +45,12 @@ sqldelight {
 }
 
 // Collapse guards: see the contract module's build script.
-val anchor = "com.calypsan.synckit.server.sample.SqlDelightServerStoreTest"
-failBelowDiscoveredTestCount("jvmTest", floor = 23, anchorSpecs = listOf(anchor))
+val anchors =
+    listOf(
+        "com.calypsan.synckit.server.sample.SqlDelightServerStoreTest",
+        "com.calypsan.synckit.server.sample.EndToEndTest",
+    )
+failBelowDiscoveredTestCount("jvmTest", floor = 37, anchorSpecs = anchors)
 if (HostManager.hostIsLinux) {
-    failBelowDiscoveredTestCount("linuxX64Test", floor = 23, anchorSpecs = listOf(anchor))
+    failBelowDiscoveredTestCount("linuxX64Test", floor = 37, anchorSpecs = anchors)
 }

@@ -15,8 +15,10 @@ internal actual fun openDatabase(name: String): SqlDriver {
     val settings = Properties()
     val _ = settings.setProperty("journal_mode", "WAL")
     val _ = settings.setProperty("busy_timeout", "5000")
-    return JdbcSqliteDriver("jdbc:sqlite:${directory.resolve(name)}", settings, SampleDatabase.Schema)
+    return JdbcSqliteDriver("jdbc:sqlite:${pathOf(name)}", settings, SampleDatabase.Schema)
 }
+
+internal actual fun pathOf(name: String): String = directory.resolve(name).path
 
 internal actual fun deleteDatabase(name: String) {
     for (suffix in ["", "-wal", "-shm"]) directory.resolve(name + suffix).delete()

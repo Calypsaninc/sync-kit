@@ -25,4 +25,6 @@ internal actual fun openDatabase(name: String): SqlDriver =
         },
     )
 
+internal actual fun pathOf(name: String): String = "$DIRECTORY/$name"
+
 internal actual fun deleteDatabase(name: String) = DatabaseFileContext.deleteDatabase(name, DIRECTORY)
