@@ -22,7 +22,8 @@ class EnvelopeWireFormTest :
         }
 
         test("Changes with only domains is read as from a server that has nothing else to say") {
-            wireJson.decodeFromString<Changes>("""{"domains":["notes"]}""") shouldBe Changes(setOf("notes"))
+            wireJson.decodeFromString<Changes>("""{"domains":["notes"]}""") shouldBe
+                Changes(setOf("notes"), history = null, forgottenUpTo = emptyMap())
         }
 
         test("Mutated keeps its field names and carries its frames") {

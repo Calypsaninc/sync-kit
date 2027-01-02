@@ -25,7 +25,8 @@ class SyncAnswers(
 
     init {
         require(this.domains.size == domains.size) { "Two domains have the same name" }
-        require(mostAtOnce > 0) { "An answer has to have room for a row, not $mostAtOnce" }
+        // One more is asked of the table than is given, so the highest number there is can't be used.
+        require(mostAtOnce in 1..<Int.MAX_VALUE) { "An answer can't have up to $mostAtOnce rows" }
     }
 
     /** What is new for [owner] above the revision given for each domain. */

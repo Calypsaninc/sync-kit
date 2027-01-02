@@ -54,12 +54,13 @@ private class MemoryTable(
 private val a = Note("a", 1, "A")
 private val b = Note("b", 3, "B")
 private val gone = Note("gone", 5, deletedAt = 99)
+private val hers = Note("hers", 4, "secret")
 
 /** A server with Ann's notes, one of Bea's, and no tags at all. */
 private class Server(
     mostAtOnce: Int = 3,
 ) {
-    val notes = MemoryTable(mapOf("ann" to [b, gone, a], "bea" to [Note("hers", 4, "secret")]))
+    val notes = MemoryTable(mapOf("ann" to [b, gone, a], "bea" to [hers]))
     private val domains =
         listOf("notes" to notes, "tags" to MemoryTable(emptyMap())).map { [name, table] ->
             ServedDomain(SyncDomainKey(name, Note.serializer()), table)
@@ -174,6 +175,7 @@ class SyncAnswersTest :
             test("somebody else's looks like one that isn't there") {
                 val answers = Server().answers
                 answers.read("ann", "notes", ["hers"]) shouldBe answers.read("ann", "notes", ["never"])
+                answers.read("bea", "notes", ["hers", "a"]).page().notes() shouldBe [hers]
             }
 
             test("more than the server allows is refused, because what is left out would look deleted") {
@@ -198,11 +200,14 @@ class SyncAnswersTest :
             answers.digests("ann", mapOf("notes" to 5L, "tags" to 0L, "workouts" to 0L)) shouldBe
                 mapOf("notes" to digestOf(5, a, b), "tags" to digestOf(0))
             answers.digests("ann", mapOf("notes" to 2L)) shouldBe mapOf("notes" to digestOf(2, a))
+            answers.digests("bea", mapOf("notes" to 5L)) shouldBe mapOf("notes" to digestOf(5, hers))
         }
 
-        test("two domains can't have the same name, and a page has to hold something") {
+        test("two domains can't have the same name, and a page holds at least one row and can be asked for") {
             val notes = ServedDomain(SyncDomainKey("notes", Note.serializer()), MemoryTable(emptyMap()))
             shouldThrow<IllegalArgumentException> { SyncAnswers([notes, notes], Json) }
-            shouldThrow<IllegalArgumentException> { SyncAnswers([notes], Json, mostAtOnce = 0) }
+            for (none in [0, Int.MAX_VALUE]) {
+                shouldThrow<IllegalArgumentException> { SyncAnswers([notes], Json, mostAtOnce = none) }
+            }
         }
     })
